@@ -23,6 +23,7 @@ ALGORITHM_ROLES = {
 }
 ALGORITHM_ROLES['td-mpc2-nn'] = 'Neural encoder, dynamics, cost model, Gaussian actor prior and distributional critic ensemble; sampling planner.'
 ALGORITHM_ROLES['ppo-lg-published'] = ALGORITHM_ROLES['ppo_linear_legacy']
+ALGORITHM_ROLES['td3-lg'] = 'TD3 linear variant: deterministic linear actor and twin quadratic-feature critics; replay, delayed actor and target updates, target smoothing.'
 ALGORITHM_ROLES.update({canonical_name(name): role for name, role in list(ALGORITHM_ROLES.items())})
 
 

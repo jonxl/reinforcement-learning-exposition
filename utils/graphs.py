@@ -531,3 +531,5 @@ def _summary_markdown(summary: dict) -> str:
 
 LABELS['ppo-lg-published'] = 'PPO-LG (published implementation)'
 ALGO_SLOT['ppo-lg-published'] = 2
+LABELS['td3-lg'] = 'TD3-LG'
+ALGO_SLOT['td3-lg'] = 5

@@ -96,6 +96,7 @@ parameters and exact references.
 | `ppo-nn` | Neural Gaussian actor and neural value critic | Yes | Yes |
 | `ppo-lg` | Linear-Gaussian actor and quadratic-feature critic | Yes | Yes |
 | `td-mpc2-nn` | Neural encoder, dynamics, cost model, actor prior, and distributional critics | Yes | Yes |
+| `td3-lg` | Deterministic linear actor and twin quadratic-feature critics (TD3) | Yes | Yes |
 | `td-mpc2-lg` | Scalar structured models and a linear-Gaussian actor prior | Yes | No |
 
 The TD-MPC2 variants are project adaptations, not exact upstream reproductions.

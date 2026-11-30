@@ -57,6 +57,8 @@ def run_suite(out, count=10, seeds=2, steps=4096, workers=1, generator_seed=0,
                 config.update(hidden_size=32, minibatch_size=128)
             elif algo == 'ppo-lg':
                 config.update(n_minibatches=4)
+            elif algo == 'td3-lg':
+                config = dict(total_steps=steps, n_checkpoints=checkpoints, eval_horizon=envs.EVAL_HORIZON)
             elif algo == 'td-mpc2-nn':
                 config = dict(total_steps=steps, n_checkpoints=checkpoints, eval_horizon=envs.EVAL_HORIZON)
             else:
