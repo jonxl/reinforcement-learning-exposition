@@ -77,6 +77,18 @@ class TDMPC2NN(TDMPC2):
         return self._train_backend(problem, seeds, cfg)
 
 
+class TD3(Algorithm):
+    family = 'td3'
+
+
+class TD3LG(TD3):
+    # Linear deterministic actor, twin quadratic-feature critics.
+    name, variant, backend = 'td3-lg', 'lg', 'algos.td3_lg'
+
+    def train(self, problem, seeds, cfg):
+        return self._train_backend(problem, seeds, cfg)
+
+
 class MonteCarlo(Algorithm):
     family, name, backend = 'monte-carlo', 'monte_carlo', 'algos.monte_carlo'
     variant = 'tabular'
@@ -85,7 +97,7 @@ class MonteCarlo(Algorithm):
         return self._train_backend(problem, seeds, cfg)
 
 
-VARIANTS = {cls.name: cls for cls in (PPONN, PPOLG, TDMPC2LG, TDMPC2NN, MonteCarlo)}
+VARIANTS = {cls.name: cls for cls in (PPONN, PPOLG, TDMPC2LG, TDMPC2NN, TD3LG, MonteCarlo)}
 ALIASES = {'ppo': 'ppo-nn', 'ppo_linear': 'ppo-lg', 'ppo-lq': 'ppo-lg',
            'tdmpc2_lq': 'td-mpc2-lg', 'td-mpc2-lq': 'td-mpc2-lg'}
 
