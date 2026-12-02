@@ -49,3 +49,20 @@ def test_alias_run_saves_canonical_metadata(tmp_path):
         overrides=dict(total_steps=16,horizon=8,n_envs=2,epochs=1,n_minibatches=2,n_checkpoints=1))
     meta=json.loads((out/'meta.json').read_text())
     assert (meta['algo'],meta['algorithm_family'],meta['algorithm_variant'])==('ppo-lg','ppo','lg')
+
+
+def test_td3_lg_variant_registered():
+    from algos.families import TD3, TD3LG
+    algo = rollouts.get_algo('td3-lg')
+    assert isinstance(algo, TD3LG) and isinstance(algo, TD3)
+    assert (algo.family, algo.variant, algo.backend) == ('td3', 'lg', 'algos.td3_lg')
+    assert label('td3-lg') == 'TD3-LG'
+
+
+def test_td3_lg_run_saves_metadata(tmp_path):
+    out = rollouts.run('td3-lg', 'lqr_bounded', n_seeds=2, workers=1, out_dir=tmp_path/'run',
+                       overrides=dict(total_steps=200, warmup=50, n_checkpoints=2))
+    arrays, meta = rollouts.load(out)
+    assert (meta['algo'], meta['algorithm_family'], meta['algorithm_variant']) == ('td3-lg', 'td3', 'lg')
+    assert arrays['gaps'].shape == (2, 3)
+    assert np.all(np.isfinite(arrays['gaps']))

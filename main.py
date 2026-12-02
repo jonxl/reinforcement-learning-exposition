@@ -233,7 +233,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("suite", help="generate exact NLQR problems and benchmark neural PPO and Monte Carlo")
     p.add_argument("--algos", nargs="+", choices=sorted(rollouts.ALGO_CHOICES),
                    default=list(rollouts.DEFAULT_BENCHMARK_ALGOS),
-                   help="default: ppo-nn monte_carlo; add td-mpc2-nn or ppo-lg to compare variants")
+                   help="default: ppo-nn monte_carlo; add td-mpc2-nn, ppo-lg or td3-lg to compare variants")
     p.add_argument("--count", type=int, default=10)
     p.add_argument("--profile", choices=["moderate", "aggressive"], default="moderate")
     p.add_argument("--checkpoints", type=int, default=4)
