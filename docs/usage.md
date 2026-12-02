@@ -97,6 +97,7 @@ parameters and exact references.
 | `ppo-lg` | Linear-Gaussian actor and quadratic-feature critic | Yes | Yes |
 | `td-mpc2-nn` | Neural encoder, dynamics, cost model, actor prior, and distributional critics | Yes | Yes |
 | `td3-lg` | Deterministic linear actor and twin quadratic-feature critics (TD3) | Yes | Yes |
+| `td3-nn` | Deterministic neural actor (`b·tanh` when bounded) and twin neural critics, the paper's 400-300 ReLU networks (TD3) | Yes | Yes |
 | `td-mpc2-lg` | Scalar structured models and a linear-Gaussian actor prior | Yes | No |
 
 The TD-MPC2 variants are project adaptations, not exact upstream reproductions.
@@ -145,7 +146,7 @@ uv run main.py suite --algos ppo-nn td-mpc2-nn \
 ```
 
 CUDA uses one spawned worker per device with work; `--workers` controls CPU
-execution. The default CUDA seed batch size is 16. Neural PPO batches independent
+execution. The default CUDA seed batch size is 16. Neural PPO and neural TD3 batch independent
 parameters across seeds; neural TD-MPC2 runs seeds sequentially within each job.
 Environment simulation and some planner/replay operations still use the CPU.
 Float64 precision is retained, so measure speed on your hardware. There is no

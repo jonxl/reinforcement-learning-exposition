@@ -89,6 +89,14 @@ class TD3LG(TD3):
         return self._train_backend(problem, seeds, cfg)
 
 
+class TD3NN(TD3):
+    # The paper's 400-300 ReLU actor (b tanh output on bounded problems) and twin critics.
+    name, variant, backend = 'td3-nn', 'nn', 'algos.td3_nn'
+
+    def train(self, problem, seeds, cfg):
+        return self._train_backend(problem, seeds, cfg)
+
+
 class MonteCarlo(Algorithm):
     family, name, backend = 'monte-carlo', 'monte_carlo', 'algos.monte_carlo'
     variant = 'tabular'
@@ -97,7 +105,7 @@ class MonteCarlo(Algorithm):
         return self._train_backend(problem, seeds, cfg)
 
 
-VARIANTS = {cls.name: cls for cls in (PPONN, PPOLG, TDMPC2LG, TDMPC2NN, TD3LG, MonteCarlo)}
+VARIANTS = {cls.name: cls for cls in (PPONN, PPOLG, TDMPC2LG, TDMPC2NN, TD3LG, TD3NN, MonteCarlo)}
 ALIASES = {'ppo': 'ppo-nn', 'ppo_linear': 'ppo-lg', 'ppo-lq': 'ppo-lg',
            'tdmpc2_lq': 'td-mpc2-lg', 'td-mpc2-lq': 'td-mpc2-lg'}
 
