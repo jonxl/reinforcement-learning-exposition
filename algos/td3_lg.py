@@ -89,7 +89,11 @@ Decision pending. Either keep the matched configuration (TD3-LG likely performs 
 the result), or define a separately named configuration that removes the instability, e.g.
 shorter warm-up episodes, normalized critic features, or TD-MPC2-LG's gradient-norm clip of 20.
 As the matched protocol requires, choose before the 40-seed run, not from its outcome.
-TD-MPC2-LG starts from the same warm-up; whether that contributed to its decline is untested."""
+TD-MPC2-LG starts from the same warm-up; whether that contributed to its decline is untested.
+
+Decision (1 December 2026): keep the matched configuration as the default, unchanged, so that
+TD3-LG stays directly comparable to PPO-LG and TD-MPC2-LG; the instability above is part of the
+result and must be reported with it. Any stabilized variant is a separately named configuration."""
 
 
 @dataclass

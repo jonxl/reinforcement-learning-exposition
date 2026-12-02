@@ -29,17 +29,17 @@ and longer training to study performance.
 
 ## Compare all algorithms on bounded LQR
 
-Run all five variants on the same bounded scalar LQR problem:
+Run all six variants on the same bounded scalar LQR problem:
 
 ```sh
 uv run --extra lq main.py matched-lq \
-  --algos monte_carlo ppo-nn ppo-lg td-mpc2-nn td-mpc2-lg \
+  --algos monte_carlo ppo-nn ppo-lg td-mpc2-nn td-mpc2-lg td3-lg \
   --seeds 40 --steps 1000000 --checkpoints 20 \
   --workers 4 --master-seed 0 \
   --out results/all_algorithms
 ```
 
-This is a substantial experiment: 200 million training interactions, plus
+This is a substantial experiment: 240 million training interactions, plus
 evaluation. For a smaller trial, use `--seeds 3 --steps 10000 --checkpoints 5`.
 Choose a fresh output directory for each experiment.
 

@@ -47,7 +47,7 @@ and discount.
 
 ```sh
 uv run --extra lq main.py matched-lq \
-  --algos monte_carlo ppo-nn ppo-lg td-mpc2-nn td-mpc2-lg \
+  --algos monte_carlo ppo-nn ppo-lg td-mpc2-nn td-mpc2-lg td3-lg \
   --seeds 40 --steps 1000000 --checkpoints 20 \
   --workers 4 --master-seed 0 \
   --out results/all_algorithms
@@ -59,10 +59,10 @@ The exact LQR optimum is attainable from this initial state under those bounds.
 Methods receive the same physical interaction budget per seed, although their
 optimizer work, resets, and planning costs differ.
 
-The full command uses 200 million training interactions plus evaluation. Try
+The full command uses 240 million training interactions plus evaluation. Try
 `--seeds 3 --steps 10000 --checkpoints 5 --out results/all_algorithms_trial`
 first for a smaller experiment. Matched budgets must be positive multiples
-of 2,000. Structured TD-MPC2 starts with 2,500 warmup interactions.
+of 2,000. Structured TD-MPC2 and TD3-LG start with 2,500 warmup interactions.
 
 The command automatically creates an HTML and LaTeX report under
 `results/all_algorithms/benchmark_report/`.
