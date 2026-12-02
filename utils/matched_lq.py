@@ -27,8 +27,8 @@ def run_matched(out, algorithms=ALGORITHMS, seeds=3, steps=10000, checkpoints=5,
     algorithms = canonical_algorithms(algorithms)
     if min(seeds, steps, checkpoints, workers) < 1 or steps % 2000:
         raise ValueError('Positive counts required; steps must be a multiple of 2000 for PPO rollouts')
-    if not algorithms or len(set(algorithms)) != len(algorithms) or set(algorithms)-set((*ALGORITHMS, 'ppo-lg', 'td-mpc2-nn', 'td3-lg')):
-        raise ValueError('Choose distinct variants from ppo-nn, monte_carlo, td-mpc2-lg, td-mpc2-nn, ppo-lg, td3-lg')
+    if not algorithms or len(set(algorithms)) != len(algorithms) or set(algorithms)-set((*ALGORITHMS, 'ppo-lg', 'td-mpc2-nn', 'td3-lg', 'td3-nn')):
+        raise ValueError('Choose distinct variants from ppo-nn, monte_carlo, td-mpc2-lg, td-mpc2-nn, ppo-lg, td3-lg, td3-nn')
     if 'td-mpc2-lg' in algorithms:
         import algos.lq_planner  # fail before training if optional dependencies are missing
     out = Path(out)

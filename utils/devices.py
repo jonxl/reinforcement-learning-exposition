@@ -2,7 +2,7 @@
 import warnings
 import torch
 
-NEURAL_ALGORITHMS = {'ppo-nn', 'td-mpc2-nn'}
+NEURAL_ALGORITHMS = {'ppo-nn', 'td-mpc2-nn', 'td3-nn'}
 
 
 def select_devices(request, algorithm):
