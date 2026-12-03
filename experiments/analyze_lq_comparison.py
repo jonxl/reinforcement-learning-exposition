@@ -6,9 +6,9 @@ import numpy as np
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from algos.tdmpc2_lq import Learner
-from algos.lq_planner import plan
-from utils.baseline import scalar_lqr
+from algos.td_mpc2 import LQLearner as Learner
+from algos.td_mpc2 import lq_plan as plan
+from utils.envs import scalar_lqr
 from experiments.lq_comparison import write
 
 ROOT=Path('results/lq_comparison')

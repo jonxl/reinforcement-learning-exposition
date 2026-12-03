@@ -2,7 +2,8 @@
 
 Classes share the runner contract; numerical backends retain their tested updates.
 Inheritance here does not assert that different variants have identical critics or
-optimizers. Historical modules remain importable for experiment reproduction.
+optimizers. Each family lives in one module (``algos.ppo``, ``algos.td_mpc2``,
+``algos.monte_carlo``); a variant names its config and train function there.
 """
 from abc import ABC, abstractmethod
 from importlib import import_module
@@ -12,8 +13,22 @@ class Algorithm(ABC):
     family = ''
     variant = ''
     name = ''
-    backend = ''
+
+    @property
+    @abstractmethod
+    def backend(self):
+        """Module of the family, supplied by a concrete representation."""
+
+    config_name, train_name = 'Config', 'train'  # the variant's attributes in ``backend``
+
+    devices = ('cpu',)
+    gpu_seed_batch = 256  # seeds per CUDA job, where measured throughput levels off
+    label = ''
+    color_slot = 0
+    role = ''
+    presets = {}
     supported_problems = None
+    problem_description = 'registered problems'
     available = True
 
     def require_available(self):
@@ -23,38 +38,47 @@ class Algorithm(ABC):
     @property
     def Config(self):
         self.require_available()
-        return import_module(self.backend).Config
+        return getattr(import_module(self.backend), self.config_name)
 
     def validate_problem(self, name):
         self.require_available()
         if self.supported_problems is not None and name not in self.supported_problems:
-            raise ValueError(f'{self.name} supports only {self.supported_problems}; use matched-lq')
+            raise ValueError(f'{self.name} supports only {self.problem_description} {self.supported_problems}; use matched-lq')
 
-    @abstractmethod
     def train(self, problem, seeds, cfg):
-        """Return the shared checkpoint arrays and configuration metadata."""
-
-    def _train_backend(self, problem, seeds, cfg):
+        """All implementations consume independent seeds on a leading batch axis."""
         self.require_available()
-        return import_module(self.backend).train(problem, seeds, cfg)
+        return getattr(import_module(self.backend), self.train_name)(problem, seeds, cfg)
+
+    def configuration(self, profile, steps, checkpoints):
+        if profile not in self.presets:
+            raise ValueError(f'{self.name} has no {profile!r} experiment profile')
+        return dict(total_steps=steps, n_checkpoints=checkpoints, **self.presets[profile])
 
 
 class PPO(Algorithm):
     family = 'ppo'
+    presets = {'suite': dict(horizon=128, n_envs=4, epochs=4),
+               'matched': dict(horizon=250, n_envs=8, epochs=10)}
 
 
 class PPONN(PPO):
-    name, variant, backend = 'ppo-nn', 'nn', 'algos.ppo_nn'
-
-    def train(self, problem, seeds, cfg):
-        return self._train_backend(problem, seeds, cfg)
+    name, variant, backend = 'ppo-nn', 'nn', 'algos.ppo'
+    gpu_seed_batch = 1024  # RTX 3060: 18 ms/seed at 256, 10 ms/seed at 1024
+    config_name, train_name = 'NNConfig', 'train_nn'
+    devices = ('cpu', 'cuda')
+    label, color_slot = 'PPO-NN', 1
+    role = 'PPO neural variant: Gaussian neural actor and neural critic.'
+    presets = {key: dict(value, minibatch_size=128 if key == 'suite' else 500)
+               for key, value in PPO.presets.items()}
 
 
 class PPOLG(PPO):
-    name, variant, backend = 'ppo-lg', 'lg', 'algos.ppo_lg'
-
-    def train(self, problem, seeds, cfg):
-        return self._train_backend(problem, seeds, cfg)
+    name, variant, backend = 'ppo-lg', 'lg', 'algos.ppo'
+    config_name, train_name = 'LGConfig', 'train_lg'
+    label, color_slot = 'PPO-LG', 2
+    role = 'PPO linear-Gaussian variant: linear-Gaussian actor and quadratic-feature critic.'
+    presets = {key: dict(value, n_minibatches=4) for key, value in PPO.presets.items()}
 
 
 class TDMPC2(Algorithm):
@@ -63,26 +87,30 @@ class TDMPC2(Algorithm):
 
 class TDMPC2LG(TDMPC2):
     # LG describes the actor prior; the model/critics are linear/quadratic.
-    name, variant, backend = 'td-mpc2-lg', 'lg', 'algos.td_mpc2_lg'
+    name, variant, backend = 'td-mpc2-lg', 'lg', 'algos.td_mpc2'
+    config_name, train_name = 'LGConfig', 'train_lg'
     supported_problems = ('lqr_bounded',)
-
-    def train(self, problem, seeds, cfg):
-        return self._train_backend(problem, seeds, cfg)
+    problem_description = 'bounded scalar problems'
+    label, color_slot = 'TD-MPC2-LG (scalar adaptation)', 3
+    role = 'Bounded scalar TD-MPC2-LQ adaptation; evaluation averages costs over three fixed planner streams.'
+    presets = {'matched': {}}
 
 
 class TDMPC2NN(TDMPC2):
-    name, variant, backend = 'td-mpc2-nn', 'nn', 'algos.td_mpc2_nn'
-
-    def train(self, problem, seeds, cfg):
-        return self._train_backend(problem, seeds, cfg)
+    name, variant, backend = 'td-mpc2-nn', 'nn', 'algos.td_mpc2'
+    config_name, train_name = 'NNConfig', 'train_nn'
+    devices = ('cpu', 'cuda')
+    label, color_slot = 'TD-MPC2-NN', 4
+    role = 'Neural encoder, dynamics, cost model, Gaussian actor prior and distributional critic ensemble; sampling planner.'
+    presets = {'suite': {}, 'matched': {}}
 
 
 class MonteCarlo(Algorithm):
     family, name, backend = 'monte-carlo', 'monte_carlo', 'algos.monte_carlo'
     variant = 'tabular'
-
-    def train(self, problem, seeds, cfg):
-        return self._train_backend(problem, seeds, cfg)
+    label, color_slot = 'Monte Carlo control', 0
+    role = 'Tabular Monte Carlo control baseline.'
+    presets = {'suite': dict(horizon=128), 'matched': {}}
 
 
 VARIANTS = {cls.name: cls for cls in (PPONN, PPOLG, TDMPC2LG, TDMPC2NN, MonteCarlo)}

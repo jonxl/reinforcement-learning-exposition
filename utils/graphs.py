@@ -28,20 +28,17 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 
-from utils import concentration  # noqa: E402
 from utils import learning_curves as lc  # noqa: E402
 
 # categorical slots in fixed order (validated light palette); algorithms are pinned to slots by name
 SLOTS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
-ALGO_SLOT = {"monte_carlo": 0, "ppo": 1, "ppo_linear": 2}
-ALGO_SLOT.update(tdmpc2_lq=3, ppo_linear_legacy=2)
-LABELS = {"monte_carlo": "Monte Carlo control", "ppo": "PPO (neural policy)", "ppo_linear": "PPO (linear policy)"}
-LABELS.update(tdmpc2_lq='TD-MPC2-LQ (bounded scalar)', ppo_linear_legacy='Published bounded linear PPO')
-from algos.families import canonical_name
-ALGO_SLOT.update({'ppo-nn': 1, 'ppo-lg': 2, 'td-mpc2-lg': 3, 'td-mpc2-nn': 4})
-LABELS.update({'ppo-nn': 'PPO-NN', 'ppo-lg': 'PPO-LG',
-               'td-mpc2-lg': 'TD-MPC2-LG (scalar adaptation)', 'td-mpc2-nn': 'TD-MPC2-NN',
-               'ppo_linear_legacy': 'PPO-LG (published implementation)'})
+from algos.families import canonical_name, VARIANTS
+ALGO_SLOT = {name: cls.color_slot for name, cls in VARIANTS.items()}
+LABELS = {name: cls.label for name, cls in VARIANTS.items()}
+# Historical report identifiers are not runnable algorithms.
+for name in ('ppo_linear_legacy', 'ppo-lg-published'):
+    ALGO_SLOT[name] = 2
+    LABELS[name] = 'PPO-LG (published implementation)'
 
 INK = "#0b0b0b"
 INK_2 = "#52514e"
@@ -301,7 +298,7 @@ def plot_running_means(curve, ax=None, checkpoint=-1, delta=0.05, n_orderings=20
     for p in paths:
         ax.plot(m, values(p), color=col, alpha=0.35, lw=0.8)
     center = curve.mean()[checkpoint]
-    eps = np.array([concentration.hoeffding_eps(k, delta) for k in m])
+    eps = np.array([lc.hoeffding_eps(k, delta) for k in m])
     ax.plot(m, values(np.clip(center + eps, 0, 1)), color=INK_2, lw=0.9, ls=":")
     ax.plot(m, values(np.clip(center - eps, 0, 1)), color=INK_2, lw=0.9, ls=":")
     ax.axhline(values(center), color=INK_2, ls="-", lw=1.0)
@@ -353,7 +350,6 @@ def plot_seed_metric(steps, values, name, title, ylabel, ax=None, logy=False):
 def plot_training_rewards(runs, ax=None):
     """Mean observed stage reward over each checkpoint interval, including exploration."""
     ax = _ax(ax)
-    from utils.plot_scales import adaptive_y
     failures = []
     plotted = []
     for _, arrays, meta in runs:
@@ -400,7 +396,7 @@ def make_report(runs: list[tuple[lc.LearningCurves, dict, dict]], out: Path, del
     apply_style()
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    from utils.benchmark_report import problem_report
+    from utils.benchmarks import problem_report
     problem_report(runs, out / 'benchmark')
     curves = [c for c, _, _ in runs]
     if any("training_stage_reward" in arrays for _, arrays, _ in runs):
@@ -531,3 +527,40 @@ def _summary_markdown(summary: dict) -> str:
 
 LABELS['ppo-lg-published'] = 'PPO-LG (published implementation)'
 ALGO_SLOT['ppo-lg-published'] = 2
+
+
+# ================================================================================================
+# Data-dependent axis limits
+# Data-dependent plot limits without clipping finite observations.
+# ================================================================================================
+
+
+def adaptive_y(ax, values, scale='auto', padding=.08):
+    """Fit all finite values, padding in axis coordinates; return the chosen scale.
+
+    Auto uses linear axes for narrow ranges, log for positive data spanning two
+    orders of magnitude, and symlog for signed/zero data with the same spread.
+    Reference lines are deliberately excluded from the fit.
+    """
+    data = np.asarray(values, dtype=float).reshape(-1)
+    data = data[np.isfinite(data)]
+    if not data.size:
+        return ax.get_yscale()
+    nonzero = np.abs(data[data != 0])
+    broad = bool(nonzero.size and nonzero.max() / nonzero.min() >= 100)
+    if scale == 'auto':
+        scale = ('log' if np.all(data > 0) else 'symlog') if broad else 'linear'
+    if scale == 'log' and np.any(data <= 0):
+        raise ValueError('Log scale requires strictly positive values; use symlog for zero or negative values')
+    if scale == 'symlog':
+        threshold = float(nonzero.min()) if nonzero.size else 1.0
+        ax.set_yscale(scale, linthresh=threshold)
+    else:
+        ax.set_yscale(scale)
+    transform = ax.yaxis.get_transform()
+    lo, hi = transform.transform([data.min(), data.max()])
+    span = hi - lo
+    margin = padding * span if span else max(abs(lo) * .05, 1e-6)
+    bounds = transform.inverted().transform([lo - margin, hi + margin])
+    ax.set_ylim(*bounds)
+    return scale

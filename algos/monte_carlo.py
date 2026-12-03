@@ -19,11 +19,12 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
+from utils import progress
 import numpy as np
 
 from utils import envs
 from utils.seeds import rng_for
-from utils.rewards import RewardWindow
+from utils.seeds import RewardWindow, reward_metric
 
 NAME = "monte_carlo"
 
@@ -118,11 +119,13 @@ def train(problem: envs.Problem, seeds: np.ndarray, cfg: Config) -> dict:
             out[key].append(s[key])
         out["visited_frac"].append((table.N.sum(axis=2) > 0).mean(axis=1))
 
+    progress.update(seeds, 0, n_episodes * T, f'episode 0/{n_episodes}', 'initial evaluation')
     score(0)
     s_buf = np.empty((T, M), dtype=np.int64)
     a_buf = np.empty((T, M), dtype=np.int64)
     r_buf = np.empty((T, M))
     for episode in range(1, n_episodes + 1):
+        progress.update(seeds, (episode - 1) * T, n_episodes * T, f'episode {episode - 1}/{n_episodes}')
         # each seed's random numbers for this episode, from its own stream
         explore = np.empty((T, M), dtype=bool)
         rand_a = np.empty((T, M), dtype=np.int64)
@@ -159,12 +162,10 @@ def train(problem: envs.Problem, seeds: np.ndarray, cfg: Config) -> dict:
         if episode in checkpoint_eps:
             score(episode)
 
+    progress.update(seeds, n_episodes * T, n_episodes * T, f'episode {n_episodes}/{n_episodes}')
+    progress.finish(seeds)
     result = {k: np.stack(v, axis=1) if k != "steps" else np.asarray(v) for k, v in out.items()}
-    result["reward_metric"] = {
-        "name": "training_stage_reward", "definition": "mean observed reward per transition since previous checkpoint",
-        "includes_exploration": True, "step_zero": "NaN: no training transitions yet",
-        "nonfinite_window": "-inf; failed seeds are not dropped", "higher_is_better": True,
-    }
+    result["reward_metric"] = reward_metric()
     result["config"] = asdict(cfg)
     result["n_cells"] = table.n_cells
     result["n_actions"] = nA

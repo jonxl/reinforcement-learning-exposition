@@ -1,7 +1,7 @@
 import copy
 import numpy as np
 import torch
-from algos.td_mpc2_nn import Config, Learner, Replay, train, two_hot
+from algos.td_mpc2 import NNConfig as Config, NNLearner as Learner, Replay, train_nn as train, two_hot
 from utils import envs
 
 
@@ -21,7 +21,7 @@ def test_neural_components_learn_and_target_tracks():
     losses = learner.update(*tensors)
     assert np.isfinite(losses).all()
     after = learner.model.state_dict()
-    for component in ('encoder','dynamics','actor','cost','critics.0','critics.1'):
+    for component in ('encoder','dynamics','actor','cost','critics'):
         assert any(not torch.equal(v, after[k]) for k,v in before.items() if k.startswith(component+'.'))
     for k,v in after.items():
         if k.startswith('target_critics.'):
@@ -61,7 +61,7 @@ def test_neural_suite_reporting_without_linear_stability_metric(tmp_path, monkey
     import json
     import rollouts
     from dataclasses import asdict
-    from utils.suite import run_suite
+    from utils.benchmarks import run_suite
     original = rollouts.run
 
     def short_run(*args, **kwargs):

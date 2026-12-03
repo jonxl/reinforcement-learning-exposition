@@ -26,8 +26,8 @@ Build the shareable report with two passes of `pdflatex -interaction=nonstopmode
 
 ## Integration with the common benchmark pipeline
 
-`algos/ppo.py` remains neural PPO. The published comparison's original linear PPO
-is preserved in `algos/ppo_lg_published.py`; its reproduction command still uses
+`algos/ppo.py` holds every PPO variant. The published comparison's original linear PPO
+is preserved in `algos/ppo.py` (`train_published`); its reproduction command still uses
 `--method ppo`. This historical label must not be interpreted as neural PPO.
 
 For a new matched experiment using the shared runner, seeds and reports:

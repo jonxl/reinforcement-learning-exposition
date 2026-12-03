@@ -3,10 +3,10 @@ import numpy as np
 import pytest
 pytest.importorskip('numba',reason='Install the optional lq extra for compiled-planner tests')
 from numpy.testing import assert_allclose
-from algos.tdmpc2_lq import Config,Learner,model_loss_grad,actor_loss_grad
-from algos.lq_planner import kernel,plan
+from algos.td_mpc2 import LQConfig as Config, LQLearner as Learner, model_loss_grad, actor_loss_grad
+from algos.td_mpc2 import kernel, lq_plan as plan
 from experiments.lq_comparison import Replay,evaluate,tail,score_td
-from utils.baseline import scalar_lqr
+from utils.envs import scalar_lqr
 
 
 def test_joint_multistep_gradient():
@@ -90,7 +90,7 @@ def test_update_batch_isolation_and_target_schedule():
 
 
 def test_bounded_ppo_keeps_latent_samples_but_applies_clipped_actions(monkeypatch):
-    from algos import ppo_lg_published as ppo
+    from algos import ppo
     from utils import envs
     original_step=envs.Env.step
     original_objective=ppo.objective_and_grads
@@ -104,6 +104,6 @@ def test_bounded_ppo_keeps_latent_samples_but_applies_clipped_actions(monkeypatc
         return original_objective(params,batch,cfg)
     monkeypatch.setattr(envs.Env,'step',step)
     monkeypatch.setattr(ppo,'objective_and_grads',objective)
-    ppo.train(scalar_lqr(),np.array([42]),ppo.Config(total_steps=2000,n_checkpoints=1),
+    ppo.train_published(scalar_lqr(),np.array([42]),ppo.PublishedConfig(total_steps=2000,n_checkpoints=1),
               action_bound=.01,evaluator=lambda step,p,alive:np.zeros(1))
     assert seen['physical']==250 and seen['latent_outside']

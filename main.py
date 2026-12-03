@@ -25,18 +25,18 @@ from pathlib import Path
 import numpy as np
 
 import rollouts
-from utils import baseline, concentration, envs
+from utils import envs, learning_curves
 
 
 def cmd_baseline(args: argparse.Namespace) -> None:
     if args.problem == "lqr":
-        prob = baseline.scalar_lqr(gamma=args.gamma)
-        lo, hi = baseline.scalar_finite_cost_interval(args.gamma)
+        prob = envs.scalar_lqr(gamma=args.gamma)
+        lo, hi = envs.scalar_finite_cost_interval(args.gamma)
         print(f"Scalar LQR  (a = b = q = r = x0 = 1, gamma = {args.gamma})")
         print(f"  K*                     = {prob.K_star.item():.6f}")
         print(f"  J* = p                 = {prob.J_star:.6f}")
         print(f"  finite-cost interval   = ({lo:.6f}, {hi:.6f})")
-        print(f"  curvature c_gamma      = {baseline.scalar_curvature(args.gamma):.6f}   (g ~ c e^2 near K*)")
+        print(f"  curvature c_gamma      = {envs.scalar_curvature(args.gamma):.6f}   (g ~ c e^2 near K*)")
     elif args.problem in ("nlqr", "nlqr_scalar", "nlqr_energy"):
         prob = envs.make_problem(args.problem, args.gamma, **_parse_overrides(args.problem_set))
         gaps, unstable = envs.score_gains(prob, np.stack([prob.K_star, np.zeros_like(prob.K_star)]))
@@ -50,7 +50,7 @@ def cmd_baseline(args: argparse.Namespace) -> None:
         print(f"  gap of u = -K* x       = {gaps[0]:.6f}   (unstable: {bool(unstable[0])})")
         print(f"  gap of u = 0           = {gaps[1]:.6f}   (unstable: {bool(unstable[1])})")
     else:
-        prob = baseline.scalar_lqi(gamma=args.gamma)
+        prob = envs.scalar_lqi(gamma=args.gamma)
         x_ss, u_ss = prob.equilibrium
         K_x, K_z = prob.K_star.reshape(-1)
         print(f"Scalar LQI  (a = b = c = q = q_z = r = 1, y_ref = 1, x0 = 0, d = 0, gamma = {args.gamma})")
@@ -64,10 +64,10 @@ def cmd_budget(args: argparse.Namespace) -> None:
     n = args.checkpoints
     print(f"Seeds so that every one of {n} checkpoint(s) is within eps = {args.eps} "
           f"of the expected curve with probability >= {1 - args.delta}:")
-    print(f"  Hoeffding                 M >= {concentration.hoeffding_seeds(args.eps, args.delta, n)}")
-    print(f"  Chebyshev (Var <= 1/4)    M >= {concentration.chebyshev_seeds(args.eps, args.delta / n)}")
+    print(f"  Hoeffding                 M >= {learning_curves.hoeffding_seeds(args.eps, args.delta, n)}")
+    print(f"  Chebyshev (Var <= 1/4)    M >= {learning_curves.chebyshev_seeds(args.eps, args.delta / n)}")
     if args.seeds:
-        eps = concentration.hoeffding_eps(args.seeds, args.delta, n)
+        eps = learning_curves.hoeffding_eps(args.seeds, args.delta, n)
         print(f"  with M = {args.seeds}: Hoeffding half-width eps = {eps:.4f}")
 
 
@@ -110,17 +110,17 @@ def _report(run_dirs: list[Path], out: Path, delta: float) -> None:
 def cmd_run(args: argparse.Namespace) -> None:
     out = rollouts.run(args.algo, args.problem, args.seeds, args.master_seed, args.gamma, args.workers,
                        _parse_overrides(args.set), tag=args.tag, problem_params=_parse_overrides(args.problem_set),
-                       device=args.device, seed_batch_size=args.seed_batch_size)
+                       device=args.device, seed_batch_size=args.seed_batch_size, workers_per_gpu=args.workers_per_gpu)
     print(f"saved {out}/")
 
 
 def cmd_report(args: argparse.Namespace) -> None:
     if len(args.runs) == 1 and (Path(args.runs[0]) / 'td' / 'result.json').exists():
-        from utils.matched_lq import import_published
+        from utils.benchmarks import import_published
         print(f'Published comparison report: {import_published(args.runs[0], args.out)}/index.html')
         return
     if len(args.runs) == 1 and (Path(args.runs[0]) / 'problems.json').exists():
-        from utils.benchmark_report import suite_report
+        from utils.benchmarks import suite_report
         print(f'Benchmark report: {suite_report(args.runs[0], args.out)}/index.html')
         return
     out = Path(args.out) if args.out else rollouts.RESULTS_DIR / f"report_{datetime.now():%Y%m%d-%H%M%S}"
@@ -139,23 +139,23 @@ def cmd_crude(args: argparse.Namespace) -> None:
         print(f"running {algo} on {args.problem}: {args.seeds} seeds ...", flush=True)
         d = rollouts.run(algo, args.problem, args.seeds, args.master_seed, args.gamma, args.workers,
                          overrides, out_dir=root / algo, problem_params=_parse_overrides(args.problem_set),
-                       device=args.device, seed_batch_size=args.seed_batch_size)
+                       device=args.device, seed_batch_size=args.seed_batch_size, workers_per_gpu=args.workers_per_gpu)
         run_dirs.append(d)
     _report(run_dirs, root / "report", args.delta)
 
 
 def cmd_suite(args):
-    from utils.suite import run_suite
+    from utils.benchmarks import run_suite
     out = args.out or rollouts.RESULTS_DIR / f"suite_{datetime.now():%Y%m%d-%H%M%S}"
     run_suite(out, args.count, args.seeds, args.steps, args.workers,
-              args.generator_seed, args.master_seed, args.gamma, args.algos, args.profile, args.checkpoints, args.device, args.seed_batch_size)
+              args.generator_seed, args.master_seed, args.gamma, args.algos, args.profile, args.checkpoints, args.device, args.seed_batch_size, args.workers_per_gpu)
 
 
 def cmd_matched_lq(args):
-    from utils.matched_lq import run_matched
+    from utils.benchmarks import run_matched
     out = args.out or rollouts.RESULTS_DIR / f'matched_lq_{datetime.now():%Y%m%d-%H%M%S}'
     report = run_matched(out, args.algos, args.seeds, args.steps, args.checkpoints,
-                         args.workers, args.master_seed, args.device, args.seed_batch_size)
+                         args.workers, args.master_seed, args.device, args.seed_batch_size, args.workers_per_gpu)
     print(f'Benchmark report: {report}/index.html')
 
 
@@ -166,8 +166,10 @@ def add_device_args(parser):
     group.add_argument('--gpu', dest='device', action='store_const', const='gpu',
                        help='use detected CUDA GPUs for neural variants; fall back to CPU if unavailable')
     parser.set_defaults(device='cpu')
+    parser.add_argument("--workers-per-gpu", type=int, default=1,
+                        help="concurrent training processes per CUDA device (default: 1)")
     parser.add_argument('--seed-batch-size', type=int, default=None,
-                        help='independent seeds per job (CUDA default: 16); separate from total --seeds')
+                        help='independent seeds per job (CUDA default: 1024 for ppo-nn, 256 for td-mpc2-nn); separate from total --seeds')
 
 
 def build_parser() -> argparse.ArgumentParser:

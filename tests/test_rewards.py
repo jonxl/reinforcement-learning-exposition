@@ -2,9 +2,9 @@
 import numpy as np
 import pytest
 
-from utils.rewards import RewardWindow
+from utils.seeds import RewardWindow
 from utils import envs
-from algos import ppo, ppo_linear, monte_carlo
+from algos.families import get_algorithm
 
 
 def test_reward_window_weights_transitions_and_keeps_failures():
@@ -21,8 +21,9 @@ def test_reward_window_weights_transitions_and_keeps_failures():
     assert reward[0] == -1 and reward[1] == -np.inf
 
 
-@pytest.mark.parametrize('module', [ppo, ppo_linear, monte_carlo])
-def test_logged_rewards_equal_actual_environment_rewards(monkeypatch, module):
+@pytest.mark.parametrize('name', ['ppo-nn', 'ppo-lg', 'monte_carlo'])
+def test_logged_rewards_equal_actual_environment_rewards(monkeypatch, name):
+    module = get_algorithm(name)
     recorded = []
     original = envs.Env.step
     def step(self, action):
@@ -31,10 +32,10 @@ def test_logged_rewards_equal_actual_environment_rewards(monkeypatch, module):
         return obs, reward
     monkeypatch.setattr(envs.Env, 'step', step)
     cfg = dict(total_steps=64, horizon=8, n_checkpoints=2, eval_horizon=30)
-    E = 1 if module is monte_carlo else 2
-    if module is ppo:
+    E = 1 if name == 'monte_carlo' else 2
+    if name == 'ppo-nn':
         cfg.update(n_envs=E, epochs=1, minibatch_size=16, hidden_size=8)
-    elif module is ppo_linear:
+    elif name == 'ppo-lg':
         cfg.update(n_envs=E, epochs=1, n_minibatches=2)
     result = module.train(envs.make_problem('nlqr_energy'), np.array([7, 9]), module.Config(**cfg))
     raw = np.asarray(recorded).reshape(-1, 2, E)
@@ -49,7 +50,7 @@ def test_logged_rewards_equal_actual_environment_rewards(monkeypatch, module):
 def test_three_algorithm_suite_persists_rewards_and_keeps_old_runs_readable(tmp_path):
     import json
     import rollouts
-    from utils.suite import run_suite, plot_suite_rewards
+    from utils.benchmarks import run_suite, plot_suite_rewards
     root = run_suite(tmp_path / 'suite', count=1, seeds=1, steps=512,
                      algorithms=['ppo_linear', 'ppo', 'monte_carlo'])
     assert len(json.loads((root/'summary.json').read_text())) == 6

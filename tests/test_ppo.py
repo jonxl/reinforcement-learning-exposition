@@ -3,8 +3,8 @@
 import numpy as np
 import pytest
 
-from algos import ppo_linear as ppo
-from utils import baseline, seeds
+from algos import ppo
+from utils import envs, seeds
 
 
 def _random_case(n=2, m=1, M=3, b=50, seed=0):
@@ -24,7 +24,7 @@ def _random_case(n=2, m=1, M=3, b=50, seed=0):
 
 @pytest.mark.parametrize("n", [1, 2])
 def test_gradients_match_finite_differences(n):
-    cfg = ppo.Config(c_entropy=0.01, normalize_advantages=True)
+    cfg = ppo.LGConfig(c_entropy=0.01, normalize_advantages=True)
     params, batch = _random_case(n=n)
     _, grads = ppo.objective_and_grads(params, batch, cfg)
     h = 1e-6
@@ -61,18 +61,18 @@ def test_lambda_one_gives_bootstrapped_discounted_return():
 
 
 def test_seed_result_independent_of_batch():
-    prob = baseline.scalar_lqr(0.99)
-    cfg = ppo.Config(total_steps=3 * 200 * 8, n_checkpoints=3)
+    prob = envs.scalar_lqr(0.99)
+    cfg = ppo.LGConfig(total_steps=3 * 200 * 8, n_checkpoints=3)
     s = seeds.draw_seeds(3, master_seed=4)
-    together = ppo.train(prob, s, cfg)
-    alone = ppo.train(prob, s[2:3], cfg)
+    together = ppo.train_lg(prob, s, cfg)
+    alone = ppo.train_lg(prob, s[2:3], cfg)
     assert together["gaps"][2] == pytest.approx(alone["gaps"][0])
     assert together["gains"][2] == pytest.approx(alone["gains"][0])
 
 
 def test_short_run_moves_gain_towards_optimum():
-    prob = baseline.scalar_lqr(0.99)
-    cfg = ppo.Config(total_steps=100_000, n_checkpoints=2, lr=3e-3)
-    out = ppo.train(prob, seeds.draw_seeds(4, master_seed=0), cfg)
+    prob = envs.scalar_lqr(0.99)
+    cfg = ppo.LGConfig(total_steps=100_000, n_checkpoints=2, lr=3e-3)
+    out = ppo.train_lg(prob, seeds.draw_seeds(4, master_seed=0), cfg)
     assert out["gaps"][:, -1].mean() < out["gaps"][:, 0].mean()
     assert np.abs(out["gains"][:, -1, 0] - prob.K_star.item()).mean() < np.abs(out["gains"][:, 0, 0] - prob.K_star.item()).mean()

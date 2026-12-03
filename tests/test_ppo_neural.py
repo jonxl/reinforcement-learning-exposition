@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from algos import ppo
-from utils import baseline, networks, seeds
+from utils import envs, networks, seeds
 from utils.seeds import rng_for
 
 
@@ -42,18 +42,18 @@ def test_masked_adam_freezes_a_seed_and_clipping_is_per_seed():
 
 
 def test_seed_result_independent_of_batch():
-    prob = baseline.nlqr(0.99)
-    cfg = ppo.Config(total_steps=3 * 250 * 8, n_checkpoints=3, eval_horizon=300, hidden_size=16)
+    prob = envs.nlqr(0.99)
+    cfg = ppo.NNConfig(total_steps=3 * 250 * 8, n_checkpoints=3, eval_horizon=300, hidden_size=16)
     s = seeds.draw_seeds(3, master_seed=4)
-    together = ppo.train(prob, s, cfg)
-    alone = ppo.train(prob, s[2:3], cfg)
+    together = ppo.train_nn(prob, s, cfg)
+    alone = ppo.train_nn(prob, s[2:3], cfg)
     assert together["gaps"][2] == pytest.approx(alone["gaps"][0], rel=1e-6)
     assert together["gains"][2] == pytest.approx(alone["gains"][0], rel=1e-6)
 
 
 def test_short_run_lowers_the_gap_on_the_nonlinear_problem():
-    prob = baseline.nlqr(0.99)
-    cfg = ppo.Config(total_steps=60_000, n_checkpoints=2, eval_horizon=1000)
-    out = ppo.train(prob, seeds.draw_seeds(3, master_seed=0), cfg)
+    prob = envs.nlqr(0.99)
+    cfg = ppo.NNConfig(total_steps=60_000, n_checkpoints=2, eval_horizon=1000)
+    out = ppo.train_nn(prob, seeds.draw_seeds(3, master_seed=0), cfg)
     assert np.all(out["gaps"][:, -1] < out["gaps"][:, 0])
     assert not out["diverged"].any()

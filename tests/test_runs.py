@@ -5,11 +5,11 @@ import pytest
 
 import rollouts
 from algos import monte_carlo as mc
-from utils import baseline, envs, seeds
+from utils import envs, seeds
 
 
 def test_env_step_follows_dynamics_and_reward():
-    prob = baseline.scalar_lqr(0.99)
+    prob = envs.scalar_lqr(0.99)
     env = envs.Env(prob, n_envs=3)
     x = env.reset()
     u = np.array([[0.5], [-0.2], [0.0]])
@@ -18,7 +18,7 @@ def test_env_step_follows_dynamics_and_reward():
     assert r == pytest.approx(-(x[:, 0] ** 2 + u[:, 0] ** 2))
 
 
-@pytest.mark.parametrize("make", [lambda: baseline.scalar_lqr(0.99), lambda: baseline.scalar_lqi(0.99).augmented])
+@pytest.mark.parametrize("make", [lambda: envs.scalar_lqr(0.99), lambda: envs.scalar_lqi(0.99).augmented])
 def test_evaluating_optimal_gain_gives_J_star(make):
     prob = make()
     env = envs.Env(prob, n_envs=2)
@@ -29,7 +29,7 @@ def test_evaluating_optimal_gain_gives_J_star(make):
 
 
 def test_evaluate_flags_divergence():
-    prob = baseline.scalar_lqr(0.99)
+    prob = envs.scalar_lqr(0.99)
     env = envs.Env(prob, n_envs=1)
     ev = env.evaluate(lambda x: 2.0 * x)  # x_{t+1} = 3 x_t
     assert ev["diverged"].all() and np.isinf(ev["J"]).all()
@@ -45,7 +45,7 @@ def test_effective_gain_recovers_linear_policy():
 
 def test_monte_carlo_seed_result_independent_of_batch():
     """g_X(omega, N) is a function of omega alone: same result alone or alongside other seeds."""
-    prob = baseline.scalar_lqr(0.99)
+    prob = envs.scalar_lqr(0.99)
     cfg = mc.Config(total_steps=5_000, horizon=100, n_checkpoints=2, eval_horizon=1000)
     s = seeds.draw_seeds(3, master_seed=11)
     together = mc.train(prob, s, cfg)
@@ -72,5 +72,5 @@ def test_driver_round_trip(tmp_path):
     arrays, meta = rollouts.load(out)
     curves = rollouts.to_curves(arrays, meta)
     assert curves.gaps.shape == (3, len(arrays["steps"]))
-    assert meta["J_star"] == pytest.approx(baseline.scalar_p(0.99))
-    assert meta["curvature"][0][0] == pytest.approx(baseline.scalar_curvature(0.99), rel=1e-3)
+    assert meta["J_star"] == pytest.approx(envs.scalar_p(0.99))
+    assert meta["curvature"][0][0] == pytest.approx(envs.scalar_curvature(0.99), rel=1e-3)

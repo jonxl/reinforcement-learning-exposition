@@ -6,22 +6,22 @@ from scipy.optimize import minimize_scalar
 
 import rollouts
 from algos import monte_carlo as mc
-from algos import ppo_linear as ppo
-from utils import baseline, control, envs, seeds
+from algos import ppo
+from utils import envs, seeds
 
-NLQR = [lambda **kw: baseline.nlqr(**kw), lambda **kw: baseline.scalar_nlqr(**kw)]
+NLQR = [lambda **kw: envs.nlqr(**kw), lambda **kw: envs.scalar_nlqr(**kw)]
 
 
 @pytest.mark.parametrize("gamma", [0.9, 0.99, 1.0])
 def test_constructed_system_has_the_requested_diagonal_riccati_matrix(gamma):
-    A, B = baseline.diagonal_riccati_system(2.0, 1.5, 0.5, b=1.0, gamma=gamma)
-    P, _ = control.solve_discounted_riccati(A, B, np.eye(2), 1.0, gamma)
+    A, B = envs.diagonal_riccati_system(2.0, 1.5, 0.5, b=1.0, gamma=gamma)
+    P, _ = envs.solve_discounted_riccati(A, B, np.eye(2), 1.0, gamma)
     assert P == pytest.approx(np.diag([2.0, 1.5]), abs=1e-9)
 
 
 def test_default_instance_is_open_loop_stable_with_J_star_3_5():
-    prob = baseline.nlqr(0.99)
-    assert control.spectral_radius(prob.linear.A) < 1.0
+    prob = envs.nlqr(0.99)
+    assert envs.spectral_radius(prob.linear.A) < 1.0
     assert prob.J_star == pytest.approx(3.5)
 
 
@@ -65,10 +65,10 @@ def test_k_zero_is_the_linear_problem(make):
 
 def test_construction_rejects_problems_it_does_not_cover():
     with pytest.raises(ValueError):  # LQI: the control enters the first state, not the last
-        baseline.NLQRProblem(baseline.scalar_lqi(0.99).augmented)
-    coupled = baseline.LQRProblem(A=[[0.5, 0.3], [0.2, 0.4]], B=[[0.0], [1.0]], Q=np.eye(2), R=1.0, gamma=0.99, x0=[1, 1])
+        envs.NLQRProblem(envs.scalar_lqi(0.99).augmented)
+    coupled = envs.LQRProblem(A=[[0.5, 0.3], [0.2, 0.4]], B=[[0.0], [1.0]], Q=np.eye(2), R=1.0, gamma=0.99, x0=[1, 1])
     with pytest.raises(ValueError):  # a generic system: P is not diagonal
-        baseline.NLQRProblem(coupled)
+        envs.NLQRProblem(coupled)
 
 
 # -- registry and scoring ---------------------------------------------------------------------------
@@ -91,7 +91,7 @@ def test_rollout_scoring_agrees_with_exact_scoring_on_a_linear_problem():
     K = prob.K_star[None] + np.array([[[0.0, 0.0]], [[0.1, -0.05]], [[-0.2, 0.1]]])
     exact, _ = envs.score_gains(prob, K)
     ev = envs.Env(prob, 3).evaluate(lambda x: -np.einsum("en,ejn->ej", x, K))
-    assert control.gap(ev["J"], prob.J_star) == pytest.approx(exact, abs=1e-9)
+    assert envs.gap(ev["J"], prob.J_star) == pytest.approx(exact, abs=1e-9)
 
 
 @pytest.mark.parametrize("algo, cfg", [
@@ -107,21 +107,21 @@ def test_both_algorithms_run_on_the_nonlinear_problem_and_the_run_is_rebuildable
     assert curves.gaps.shape == (2, len(arrays["steps"]))
     assert meta["problem_params"] == {"k": 3.0} and meta["curvature"] is None
     rebuilt = rollouts.problem_of(meta)
-    assert isinstance(rebuilt, baseline.NLQRProblem) and rebuilt.k == 3.0
+    assert isinstance(rebuilt, envs.NLQRProblem) and rebuilt.k == 3.0
     assert rebuilt.J_star == pytest.approx(meta["J_star"])
 
 
 def test_ppo_seed_result_independent_of_batch_on_the_nonlinear_problem():
-    prob = baseline.nlqr(0.99)
-    cfg = ppo.Config(total_steps=2 * 250 * 8, n_checkpoints=2, eval_horizon=500)
+    prob = envs.nlqr(0.99)
+    cfg = ppo.LGConfig(total_steps=2 * 250 * 8, n_checkpoints=2, eval_horizon=500)
     s = seeds.draw_seeds(3, master_seed=4)
-    together = ppo.train(prob, s, cfg)
-    alone = ppo.train(prob, s[2:3], cfg)
+    together = ppo.train_lg(prob, s, cfg)
+    alone = ppo.train_lg(prob, s[2:3], cfg)
     assert together["gaps"][2] == pytest.approx(alone["gaps"][0])
 
 
 def test_monte_carlo_table_handles_two_states():
-    prob = baseline.nlqr(0.99)
+    prob = envs.nlqr(0.99)
     cfg = mc.Config(total_steps=2_000, horizon=100, n_checkpoints=1, eval_horizon=300, n_bins=11)
     out = mc.train(prob, seeds.draw_seeds(2, master_seed=1), cfg)
     assert out["n_cells"] == 11**2 and np.all((out["gaps"] >= -1e-9) & (out["gaps"] <= 1.0))

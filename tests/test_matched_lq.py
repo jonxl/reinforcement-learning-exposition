@@ -2,9 +2,9 @@ import json
 import numpy as np
 import pytest
 from utils import envs
-from utils.bounded_lqr import BoundedScalarLQR
-from utils.suite import run_suite
-from utils.matched_lq import import_published
+from utils.envs import BoundedScalarLQR
+from utils.benchmarks import run_suite
+from utils.benchmarks import import_published
 
 
 def test_bounded_physics_and_certified_mean_controller():
@@ -50,7 +50,7 @@ def test_published_results_keep_linear_identity_and_bounds(tmp_path):
 
 def test_td_adapter_preserves_steps_seeds_and_rewards():
     pytest.importorskip('numba')
-    from algos.tdmpc2_benchmark import Config, train
+    from algos.td_mpc2 import LGConfig as Config, train_lg as train
     result = train(BoundedScalarLQR(), np.array([7,9]), Config(total_steps=4, n_checkpoints=2))
     np.testing.assert_array_equal(result['steps'], [0,2,4])
     assert result['gaps'].shape == (2,3)

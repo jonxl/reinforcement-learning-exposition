@@ -38,7 +38,7 @@ def test_ppo_variant_preserves_backend_numerics(name):
     problem=envs.make_problem('lqr')
     seeds=np.array([4,7])
     a=algo.train(problem,seeds,cfg)
-    b=import_module(algo.backend).train(problem,seeds,cfg)
+    b=getattr(import_module(algo.backend), algo.train_name)(problem,seeds,cfg)
     for key in a:
         if isinstance(a[key],np.ndarray):
             np.testing.assert_array_equal(a[key],b[key])

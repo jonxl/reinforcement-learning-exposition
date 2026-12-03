@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from utils import concentration as conc
+from utils import learning_curves as conc
 from utils import learning_curves as lc
 from utils import seeds
 

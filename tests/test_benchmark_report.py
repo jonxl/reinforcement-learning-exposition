@@ -2,7 +2,7 @@ import json
 import numpy as np
 import pytest
 from utils.learning_curves import LearningCurves
-from utils.benchmark_report import problem_report
+from utils.benchmarks import problem_report
 
 
 def run(name, steps=(0, 10), gaps=((1., .2), (.5, .4)), seeds=(9, 3), **params):
@@ -32,7 +32,7 @@ def test_primary_defaults_and_optional_linear_baseline():
     import inspect
     from main import build_parser
     from rollouts import DEFAULT_BENCHMARK_ALGOS
-    from utils.suite import run_suite
+    from utils.benchmarks import run_suite
     parser = build_parser()
     for command in ('suite', 'crude'):
         assert tuple(parser.parse_args([command]).algos) == DEFAULT_BENCHMARK_ALGOS

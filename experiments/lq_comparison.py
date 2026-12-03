@@ -14,80 +14,37 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict
 from pathlib import Path
 import numpy as np
-from algos import ppo_lg_published as ppo
-from algos.tdmpc2_lq import Learner, Config
-from algos.lq_planner import plan
-from utils.baseline import scalar_lqr
+from algos import ppo
+from algos.td_mpc2 import LQLearner as Learner, LQConfig as Config
+from algos.td_mpc2 import lq_plan as plan
+from utils.envs import scalar_lqr
 from utils.seeds import split_seeds
 
-EVAL_SEEDS = (910000, 910001, 910002)
-GAMMA = .99
-BOUND = 2.
-TAIL_TOL = 1e-6
+from algos.td_mpc2 import EVAL_SEEDS, GAMMA, BOUND, TAIL_TOL, tail, evaluate_bounded as evaluate, score_td
+from algos.td_mpc2 import EpisodeReplay as Replay
+from algos.td_mpc2 import run_td as train_td
 
 
-def tail(x, h, gamma=GAMMA, bound=BOUND):
-    """Pathwise upper bound: |x_{H+j}| <= |x_H| + bound*j."""
-    v = np.abs(x); d = 1-gamma
-    return gamma**h*((v*v+bound*bound)/d+2*v*bound*gamma/d**2+
-                     bound*bound*gamma*(1+gamma)/d**3)
-
-
-def evaluate(policy, count):
-    x = np.ones(count); J = np.zeros(count); sxx=np.zeros(count); sxu=np.zeros(count)
-    for h in range(5000):
-        u = np.asarray(policy(x))
-        if not np.isfinite(u).all() or np.max(np.abs(u)) > BOUND+1e-12:
-            raise FloatingPointError("Invalid evaluation action")
-        J += GAMMA**h*(x*x+u*u)
-        sxx += GAMMA**h*x*x; sxu += GAMMA**h*x*u
-        x += u
-        remainder = tail(x,h+1)
-        if np.max(remainder) < TAIL_TOL: break
-    else: raise RuntimeError("Tail certificate not reached")
-    return dict(cost_lower=J, cost_upper=J+remainder, tail=remainder,
-                horizon=h+1, final_state=x, effective_gain=-sxu/sxx)
-
-
-def score_td(learner):
-    before=learner.mean.copy()
-    try:
-        results=[]
-        for seed in EVAL_SEEDS:
-            learner.mean[:]=0
-            # Same stream suite for every controller; disjoint from training.
-            rngs=[np.random.default_rng(seed) for _ in learner.seeds]
-            results.append(evaluate(lambda x:plan(learner,x,rngs=rngs),len(learner.seeds)))
-        return {k:np.mean([r[k] for r in results],axis=0) for k in results[0]}
-    finally: learner.mean[:]=before
-
-
-class Replay:
-    """Uniform valid H-transition starts; never sample across a 500-step reset."""
-    def __init__(self, count, steps, horizon=3):
-        episodes=(steps+499)//500
-        self.x=np.empty((count,episodes,501))
-        self.u=np.empty((count,episodes,500));self.c=np.empty_like(self.u)
-        self.horizon=horizon;self.count=count;self.size=0
-
-    def add(self,x,u,cost,xp):
-        e,t=divmod(self.size,500)
-        self.x[:,e,t]=x;self.x[:,e,t+1]=xp
-        self.u[:,e,t]=u;self.c[:,e,t]=cost;self.size+=1
-
-    def sample(self,rngs,batch):
-        H=self.horizon
-        # Each complete episode has 501-H valid starts; the partial episode
-        # contributes max(0, partial-H+1). Map a uniform index to this union.
-        complete,partial=divmod(self.size,500);per=501-H
-        total=complete*per+max(0,partial-H+1)
-        ind=np.stack([r.integers(total,size=batch) for r in rngs])
-        ep=ind//per;start=ind%per
-        m=np.arange(self.count)[:,None,None]
-        xx=self.x[m,ep[:,:,None],start[:,:,None]+np.arange(H+1)]
-        uu=self.u[m,ep[:,:,None],start[:,:,None]+np.arange(H)]
-        cc=self.c[m,ep[:,:,None],start[:,:,None]+np.arange(H)]
-        return xx,uu,cc
+def run_td(seeds, steps, folder, cfg, n_checkpoints=20):
+    def observer(event, **data):
+        if event == 'checkpoint':
+            learner, step = data['learner'], data['step']
+            np.savez_compressed(folder/f'checkpoint_{step:07d}.npz', p=learner.p, target=learner.target,
+                m=learner.m, v=learner.v, scale=learner.scale, alive=data['alive'],
+                mean=learner.mean, adam_steps=learner.t)
+            write(folder/'metrics.json', dict(history=data['history'], failures=data['failures']))
+            print(json.dumps(dict(method='td', step=step, updates=data['history'][-1]['updates'],
+                mean_gap=float(np.mean(data['history'][-1]['gap_upper'])), elapsed=data['elapsed'])), flush=True)
+        elif event == 'failure':
+            np.savez(folder/f"failure_{data['seed']}.npz", p=data['p'], target=data['target'])
+        elif event == 'progress':
+            write(folder/'progress.json', data)
+            print(json.dumps(dict(method='td', **data)), flush=True)
+        elif event == 'rng':
+            write(folder/'rng-final.json', data['states'])
+    result = train_td(seeds, steps, cfg, n_checkpoints, observer)
+    result.pop('parameters')  # Historical JSON format stores weights in separate checkpoints.
+    return result
 
 
 def jsonable(v):
@@ -101,63 +58,6 @@ def jsonable(v):
 def write(path,data):path.write_text(json.dumps(jsonable(data),indent=2),encoding='utf-8')
 
 
-def run_td(seeds,steps,folder,cfg,n_checkpoints=20):
-    learner=Learner(seeds,cfg);replay=Replay(len(seeds),steps,cfg.horizon)
-    alive=np.ones(len(seeds),bool);failures=[];history=[];updates=0
-    x=np.ones(len(seeds));clock=time.perf_counter();eval_seconds=0.
-    from utils.rewards import RewardWindow
-    reward_window = RewardWindow(len(seeds))
-    checkpoints=set(np.linspace(0,steps,n_checkpoints+1,dtype=int))
-    rngs=[r[2] for r in learner.rng]
-    def score(step):
-        nonlocal eval_seconds
-        tic=time.perf_counter();metrics=score_td(learner);eval_seconds+=time.perf_counter()-tic
-        # A failure penalty is explicitly separate from a certified policy cost.
-        jl=metrics['cost_lower'];ju=metrics['cost_upper'];jstar=scalar_lqr().J_star
-        metrics.update(step=step,alive=alive.copy(),updates=updates,
-                       gap_lower=np.where(alive,np.maximum(0,1-jstar/jl),1.),
-                       gap_upper=np.where(alive,np.maximum(0,1-jstar/ju),1.),
-                       elapsed=time.perf_counter()-clock,eval_seconds=eval_seconds)
-        reward, count = reward_window.flush()
-        metrics.update(training_stage_reward=reward, training_reward_count=count)
-        history.append(metrics)
-        np.savez_compressed(folder/f'checkpoint_{step:07d}.npz',p=learner.p,target=learner.target,
-                            m=learner.m,v=learner.v,scale=learner.scale,alive=alive,
-                            mean=learner.mean,adam_steps=learner.t)
-        write(folder/'metrics.json',dict(history=history,failures=failures))
-        print(json.dumps(dict(method='td',step=step,updates=updates,
-                              mean_gap=float(np.mean(metrics['gap_upper'])),
-                              elapsed=time.perf_counter()-clock)),flush=True)
-    def update():
-        nonlocal updates
-        loss=learner.update(*replay.sample(rngs,cfg.batch));updates+=1
-        good=np.isfinite(learner.p).all(1)&np.isfinite(learner.target).all(1)&np.isfinite(loss)
-        for j in np.flatnonzero(alive&~good):
-            failures.append(dict(seed=int(seeds[j]),step=replay.size,update=updates))
-            np.savez(folder/f'failure_{int(seeds[j])}.npz',p=learner.p[j],target=learner.target[j])
-        alive[:]&=good
-        # Keep failed entries numerically harmless for batching; never count
-        # them as successful runs or substitute their fallback rollout costs.
-        learner.p[~alive]=0;learner.p[~alive,15]=np.log(.5)
-        learner.target[~alive]=0;learner.m[~alive]=0;learner.v[~alive]=0
-    score(0)
-    for step in range(1,steps+1):
-        if step<=2500:
-            u=np.array([r[1].uniform(-BOUND,BOUND) for r in learner.rng])
-        else:
-            u=plan(learner,x,training=True,reset=(step-1)%500==0)
-        cost=x*x+u*u;xp=x+u;replay.add(x,u,cost,xp);x=xp
-        reward_window.add((-cost)[None, :], failed=~alive)
-        if step%500==0:x=np.ones(len(seeds))
-        if step==2500:
-            for _ in range(int(np.ceil(2500/cfg.update_every))):update()
-        elif step>2500 and (step-2500)%cfg.update_every==0:update()
-        if step in checkpoints:score(step)
-        elif step%5000==0:
-            write(folder/'progress.json',dict(step=step,updates=updates,elapsed=time.perf_counter()-clock))
-            print(json.dumps(dict(method='td',step=step,elapsed=time.perf_counter()-clock)),flush=True)
-    write(folder/'rng-final.json',[[r.bit_generator.state for r in group] for group in learner.rng])
-    return dict(history=history,failures=failures,elapsed=time.perf_counter()-clock,eval_seconds=eval_seconds)
 
 
 def run_ppo(seeds,steps,folder,n_checkpoints=20):
@@ -178,7 +78,7 @@ def run_ppo(seeds,steps,folder,n_checkpoints=20):
         print(json.dumps(dict(method='ppo',step=step,mean_gap=float(np.mean(metrics['gap_upper'])),
                               elapsed=time.perf_counter()-clock)),flush=True)
         return metrics['gap_upper']
-    result=ppo.train(scalar_lqr(),seeds,ppo.Config(total_steps=steps,n_checkpoints=n_checkpoints),
+    result=ppo.train_published(scalar_lqr(),seeds,ppo.PublishedConfig(total_steps=steps,n_checkpoints=n_checkpoints),
                      action_bound=BOUND,evaluator=evaluator)
     np.savez_compressed(folder/'ppo-arrays.npz',**{k:v for k,v in result.items() if isinstance(v,np.ndarray)})
     return dict(history=history,elapsed=time.perf_counter()-clock,eval_seconds=eval_seconds,
@@ -224,7 +124,7 @@ def main():
     cfg=Config()
     if args.structure_only:
         cfg=Config(candidates=512,elites=64,prior_candidates=24,iterations=6,batch=256,update_every=1)
-    sources=['algos/tdmpc2_lq.py','algos/lq_planner.py','algos/ppo_lg_published.py','experiments/lq_comparison.py']
+    sources=['algos/td_mpc2.py','algos/ppo.py','experiments/lq_comparison.py']
     manifest=dict(arguments=vars(args),seeds=seeds,td_config=asdict(cfg),
                   action_bound=BOUND,gamma=GAMMA,eval_seeds=EVAL_SEEDS,tail_tolerance=TAIL_TOL,
                   python=platform.python_version(),numpy=np.__version__,platform=platform.platform(),

@@ -7,6 +7,7 @@ dependencies = [
     "numpy>=2.5.5",
     "scipy>=1.18.1",
     "torch>=2.15.0",
+    "rich>=14.1.0",
 ]
 
 [project.optional-dependencies]
@@ -21,11 +22,12 @@ dev = [
 pythonpath = ["."]
 testpaths = ["tests"]
 
-# PyTorch from the CPU-only index: the networks here are tiny, and the default Linux wheel pulls in CUDA.
+# CUDA wheels on Windows and Linux; native PyPI wheels on macOS.
+# Execution still defaults to CPU; --gpu probes CUDA and falls back if unusable.
 [[tool.uv.index]]
-name = "pytorch-cpu"
-url = "https://download.pytorch.org/whl/cpu"
+name = "pytorch-cuda"
+url = "https://download.pytorch.org/whl/cu132"
 explicit = true
 
 [tool.uv.sources]
-torch = { index = "pytorch-cpu" }
+torch = [{ index = "pytorch-cuda", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
