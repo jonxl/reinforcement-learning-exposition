@@ -18,12 +18,12 @@ from pathlib import Path
 
 import numpy as np
 
-import rollouts
+from utils import rollouts
 from algos import td3
 from utils import envs
 from utils.seeds import split_seeds
 
-SOURCES = ['algos/td3.py', 'algos/optim.py', 'rollouts.py', 'utils/envs.py', 'experiments/td3_throughput.py']
+SOURCES = ['algos/td3.py', 'utils/optim.py', 'utils/rollouts.py', 'utils/gpu.py', 'utils/envs.py', 'experiments/td3_throughput.py']
 FULL_STEPS = 1_000_000  # the matched protocol's interactions per seed
 FULL_CHECKPOINTS = 20
 

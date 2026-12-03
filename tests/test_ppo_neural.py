@@ -3,6 +3,7 @@
 import numpy as np
 import pytest
 import torch
+from utils.optim import TorchAdam
 
 from algos import ppo
 from utils import envs, networks, seeds
@@ -30,7 +31,7 @@ def test_hidden_layers_are_orthogonal_and_the_actor_starts_near_zero():
 
 def test_masked_adam_freezes_a_seed_and_clipping_is_per_seed():
     params = [torch.ones((2, 3), dtype=networks.DTYPE, requires_grad=True)]
-    opt = networks.Adam(params, lr=0.1)
+    opt = TorchAdam(params, lr=0.1)
     grads = [torch.tensor([[3.0, 4.0, 0.0], [30.0, 40.0, 0.0]], dtype=networks.DTYPE)]
     clipped = networks.clip_by_seed(grads, 1.0)
     assert clipped[0].norm(dim=1).numpy() == pytest.approx([1.0, 1.0])

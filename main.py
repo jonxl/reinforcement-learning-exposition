@@ -12,7 +12,7 @@
     uv run main.py report results/<run_a> results/<run_b> --out results/report_x
 
 Problems (environments) are registered in ``utils.envs.PROBLEMS``; ``--problem-set KEY=VALUE`` sets
-their parameters, e.g. the nonlinearity k of ``nlqr``. Algorithms are registered in ``rollouts.ALGOS``.
+their parameters, e.g. the nonlinearity k of ``nlqr``. Algorithms are registered in ``algos.families.VARIANTS``.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-import rollouts
+from utils import rollouts, gpu
 from utils import envs, learning_curves
 
 
@@ -115,13 +115,22 @@ def cmd_run(args: argparse.Namespace) -> None:
 
 
 def cmd_report(args: argparse.Namespace) -> None:
+    if args.grouped:
+        if not all((Path(root)/'problems.json').exists() for root in args.runs):
+            raise ValueError('--grouped requires saved suite directories')
+        if len(args.runs) > 1:
+            from utils.benchmarks import comparison_report
+            if not args.out:
+                raise ValueError('Specify --out for a combined report')
+            print(f'Comparison report: {comparison_report(args.runs, args.out)}/benchmark.tex')
+            return
     if len(args.runs) == 1 and (Path(args.runs[0]) / 'td' / 'result.json').exists():
         from utils.benchmarks import import_published
         print(f'Published comparison report: {import_published(args.runs[0], args.out)}/benchmark.tex')
         return
     if len(args.runs) == 1 and (Path(args.runs[0]) / 'problems.json').exists():
         from utils.benchmarks import suite_report
-        print(f'Benchmark report: {suite_report(args.runs[0], args.out)}/benchmark.tex')
+        print(f'Benchmark report: {suite_report(args.runs[0], args.out, grouped=args.grouped)}/benchmark.tex')
         return
     out = Path(args.out) if args.out else rollouts.RESULTS_DIR / f"report_{datetime.now():%Y%m%d-%H%M%S}"
     _report([Path(d) for d in args.runs], out, args.delta)
@@ -148,7 +157,8 @@ def cmd_suite(args):
     from utils.benchmarks import run_suite
     out = args.out or rollouts.RESULTS_DIR / f"suite_{datetime.now():%Y%m%d-%H%M%S}"
     run_suite(out, args.count, args.seeds, args.steps, args.workers,
-              args.generator_seed, args.master_seed, args.gamma, args.algos, args.profile, args.checkpoints, args.device, args.seed_batch_size, args.workers_per_gpu)
+              args.generator_seed, args.master_seed, args.gamma, args.algos, args.profile, args.checkpoints, args.device, args.seed_batch_size, args.workers_per_gpu,
+              training_profile=args.training_profile, include_lqr_reference=not args.no_lqr_reference)
 
 
 def cmd_matched_lq(args):
@@ -159,22 +169,37 @@ def cmd_matched_lq(args):
     print(f'Benchmark report: {report}/benchmark.tex')
 
 
+def cmd_devices(args):
+    info = gpu.device_inventory()
+    print(json.dumps(info, indent=2))
+    if not any(entry['usable'] for entry in info['devices']):
+        print('Neural algorithms will use CPU. NVIDIA needs CUDA PyTorch; AMD needs ROCm '
+              'PyTorch plus a supported GPU/OS/driver. Apple MPS and Intel XPU are not enabled.')
+    print('Neural seed batches: ppo-nn, td3-nn, td-mpc2-nn. '
+          'Structured variants and Monte Carlo use CPU.')
+
+
 def add_device_args(parser):
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--cpu', dest='device', action='store_const', const='cpu',
-                       help='force CPU execution (default)')
+                       help='force CPU execution')
     group.add_argument('--gpu', dest='device', action='store_const', const='gpu',
-                       help='use detected CUDA GPUs for neural variants; fall back to CPU if unavailable')
-    parser.set_defaults(device='cpu')
+                       help='use NVIDIA CUDA or AMD ROCm GPUs; warn and fall back to CPU if unavailable')
+    group.add_argument('--auto', dest='device', action='store_const', const='auto',
+                       help='automatically select usable NVIDIA/AMD GPUs, otherwise CPU (default)')
+    parser.set_defaults(device='auto')
     parser.add_argument("--workers-per-gpu", type=int, default=1,
-                        help="concurrent training processes per CUDA device (default: 1)")
+                        help="concurrent training processes per GPU (default: 1)")
     parser.add_argument('--seed-batch-size', type=int, default=None,
-                        help='independent seeds per job (CUDA default: 1024 for ppo-nn, 256 for td-mpc2-nn); separate from total --seeds')
+                        help='independent seeds per job (GPU default: 1024 for ppo-nn, 256 for td-mpc2-nn); separate from total --seeds')
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser('devices', help='inspect PyTorch, GPU runtime and batched kernel support')
+    p.set_defaults(func=cmd_devices)
 
     p = sub.add_parser('matched-lq', help='compare neural PPO, Monte Carlo and scalar TD-MPC2-LQ under matched action bounds')
     p.add_argument('--algos', nargs='+', choices=sorted(rollouts.ALGO_CHOICES),
@@ -222,6 +247,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_run)
 
     p = sub.add_parser("report", help="rebuild reports from a saved suite or runs on one fixed problem")
+    p.add_argument("--grouped", action="store_true", help="LG, NN and combined views for each saved suite problem")
     p.add_argument("runs", nargs="+", help="run directories under results/")
     p.add_argument("--out", default=None)
     p.add_argument("--delta", type=float, default=0.05)
@@ -236,11 +262,14 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--algos", nargs="+", choices=sorted(rollouts.ALGO_CHOICES),
                    default=list(rollouts.DEFAULT_BENCHMARK_ALGOS),
                    help="default: ppo-nn monte_carlo; add td-mpc2-nn, ppo-lg, td3-lg or td3-nn to compare variants")
+    p.add_argument("--training-profile", choices=["suite", "matched"], default="suite",
+                   help="suite: steps multiple of 512; matched: same presets as matched-lq, multiple of 2000")
+    p.add_argument("--no-lqr-reference", action="store_true", help="run only the generated NLQR problems")
     p.add_argument("--count", type=int, default=10)
     p.add_argument("--profile", choices=["moderate", "aggressive"], default="moderate")
     p.add_argument("--checkpoints", type=int, default=4)
     p.add_argument("--seeds", type=int, default=2)
-    p.add_argument("--steps", type=int, default=4096, help="steps per seed, positive multiple of 512; pilot budget")
+    p.add_argument("--steps", type=int, default=4096, help="environment steps per seed; multiple required by training profile")
     p.add_argument("--workers", type=int, default=1)
     p.add_argument("--generator-seed", type=int, default=0)
     p.add_argument("--master-seed", type=int, default=0)

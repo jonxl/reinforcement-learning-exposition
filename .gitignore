@@ -17,6 +17,7 @@
 # Python / uv
 .venv/
 .venv-lq/
+.venv-hardware/
 __pycache__/
 *.pyc
 .pytest_cache/

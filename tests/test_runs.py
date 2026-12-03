@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-import rollouts
+from utils import rollouts
 from algos import monte_carlo as mc
 from utils import envs, seeds
 
@@ -74,3 +74,11 @@ def test_driver_round_trip(tmp_path):
     assert curves.gaps.shape == (3, len(arrays["steps"]))
     assert meta["J_star"] == pytest.approx(envs.scalar_p(0.99))
     assert meta["curvature"][0][0] == pytest.approx(envs.scalar_curvature(0.99), rel=1e-3)
+
+
+def test_provenance_tracks_moved_runner_and_hardware_module():
+    recorded = rollouts.provenance()['source_sha256']
+    assert {'main.py', 'utils/rollouts.py', 'utils/gpu.py', 'utils/optim.py',
+            'algos/ppo.py', 'algos/td3.py', 'algos/td_mpc2.py'} <= recorded.keys()
+    assert 'rollouts.py' not in recorded
+    assert all(len(digest) == 64 for digest in recorded.values())

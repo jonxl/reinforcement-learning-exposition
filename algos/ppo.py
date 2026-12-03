@@ -16,7 +16,7 @@ from dataclasses import dataclass, asdict
 import numpy as np
 import torch
 
-from algos.optim import Adam, clip_grad_norm as _clip_grad_norm
+from utils.optim import NumpyAdam, TorchAdam, clip_grad_norm as _clip_grad_norm
 from utils import envs, networks, progress
 from utils.seeds import rng_for, RewardWindow, reward_metric
 
@@ -159,7 +159,7 @@ class LinearActorCritic:
         self.params = dict(K=np.full((M, m, n), cfg.init_gain),
                            log_std=np.full((M, m), np.log(cfg.init_std)),
                            w=np.zeros((M, n_features(n))))
-        self.opt = Adam(self.params, cfg.lr)
+        self.opt = NumpyAdam(self.params, cfg.lr, maximize=True)
 
     def log_sigma(self):
         return self.params['log_std']
@@ -211,8 +211,8 @@ class NeuralActorCritic:
         self.log_std = torch.full((M, m), float(np.log(cfg.init_std)), dtype=self.dtype,
                                   device=cfg.device, requires_grad=True)
         self.actor_params = [*self.actor, self.log_std]
-        self.actor_opt = networks.Adam(self.actor_params, cfg.lr)
-        self.critic_opt = networks.Adam(self.critic, cfg.lr)
+        self.actor_opt = TorchAdam(self.actor_params, cfg.lr)
+        self.critic_opt = TorchAdam(self.critic, cfg.lr)
         self.mean_action = networks.as_policy(self.actor)
 
     def tensor(self, a):

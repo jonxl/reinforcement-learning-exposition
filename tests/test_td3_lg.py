@@ -5,7 +5,7 @@ import json
 import numpy as np
 import pytest
 
-import rollouts
+from utils import rollouts
 from algos import td3
 from algos.families import TD3, TD3LG
 from utils import envs, seeds

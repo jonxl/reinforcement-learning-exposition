@@ -5,8 +5,8 @@ costs. Run independent training seeds, measure how far each policy is from optim
 and generate graphs and draft numerical-experiment reports.
 
 The project includes tabular Monte Carlo control, neural and linear-Gaussian PPO,
-and neural and structured TD-MPC2 variants. Experiments cover linear-quadratic
-regulation (LQR) and nonlinear quadratic regulation (NLQR): nonlinear dynamics
+neural and structured TD-MPC2, and linear and neural TD3 variants. Experiments
+cover linear-quadratic regulation (LQR) and nonlinear quadratic regulation (NLQR): nonlinear dynamics
 with quadratic costs, constructed so the optimal value and policy are known.
 
 ## Quick start
@@ -14,13 +14,19 @@ with quadratic costs, constructed so the optimal value and policy are known.
 From the repository root, with Python 3.12+ and [uv](https://docs.astral.sh/uv/):
 
 ```sh
-uv sync --extra lq
+python scripts/run.py devices
 
 # One Monte Carlo training seed on scalar LQR, with figures.
-uv run main.py crude --algos monte_carlo --problem lqr \
+python scripts/run.py crude --algos monte_carlo --problem lqr \
   --seeds 1 --workers 1 \
   --set total_steps=10000 n_checkpoints=10
 ```
+
+The launcher creates `.venv-hardware` on first use and lets uv select a PyTorch
+build for the detected hardware (NVIDIA CUDA, AMD ROCm, or CPU). Subsequent runs
+reuse it. Neural training automatically selects usable GPUs, with CPU fallback;
+pass `--cpu` to force CPU. AMD needs a supported GPU, OS and driver.
+See [hardware setup and batching](docs/usage.md#hardware-setup-and-seed-batching).
 
 The command prints its output directory under `results/crude_<timestamp>_lqr/`.
 Open `report/monte_carlo_runs.png` for the learning curve and `report/summary.md`
@@ -32,7 +38,7 @@ and longer training to study performance.
 Run all seven algorithms on the same bounded scalar LQR problem:
 
 ```sh
-uv run --extra lq main.py matched-lq \
+python scripts/run.py matched-lq \
   --algos monte_carlo ppo-nn ppo-lg td-mpc2-nn td-mpc2-lg td3-lg td3-nn \
   --seeds 40 --steps 1000000 --checkpoints 20 \
   --workers 4 --master-seed 0 \
@@ -47,7 +53,7 @@ Open `results/all_algorithms/benchmark_report/index.html` to browse the results.
 To rebuild the report and compile its LaTeX draft:
 
 ```sh
-uv run main.py report results/all_algorithms
+python scripts/run.py report results/all_algorithms
 bash scripts/build-latex.sh results/all_algorithms/benchmark_report/benchmark.tex
 ```
 
@@ -62,7 +68,7 @@ optimal reference. This command runs ten generated nonlinear problems plus one
 scalar LQR reference, reporting each problem separately:
 
 ```sh
-uv run main.py suite \
+python scripts/run.py suite \
   --algos monte_carlo ppo-nn ppo-lg td-mpc2-nn \
   --count 10 --seeds 40 --steps 102400 --checkpoints 20 \
   --workers 4 --generator-seed 0 --master-seed 0 \

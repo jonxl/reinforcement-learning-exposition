@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from scipy.optimize import minimize_scalar
 
-import rollouts
+from utils import rollouts
 from algos import monte_carlo as mc
 from algos import ppo
 from utils import envs, seeds

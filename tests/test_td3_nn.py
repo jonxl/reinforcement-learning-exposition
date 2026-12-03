@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-import rollouts
+from utils import rollouts
 from algos import ppo, td3
 from algos.families import TD3, TD3NN
 from utils import envs

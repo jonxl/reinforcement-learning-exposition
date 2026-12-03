@@ -59,7 +59,7 @@ def test_bounded_planner_and_distribution():
 
 def test_neural_suite_reporting_without_linear_stability_metric(tmp_path, monkeypatch):
     import json
-    import rollouts
+    from utils import rollouts
     from dataclasses import asdict
     from utils.benchmarks import run_suite
     original = rollouts.run

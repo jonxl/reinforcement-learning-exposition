@@ -19,7 +19,7 @@ The three changes TD3 makes to DDPG, as in the paper's Algorithm 1 and the autho
 
 The actor ascends the mean of Q_1(x, mu_K(x)) over the critic's minibatch; where the actuator
 saturates the gradient is zero. Gradients are written out in closed form (a few lines for these
-families), the step is Adam (``algos.optim``) with separate actor and critic states, and there is no
+families), the step is Adam (``utils.optim``) with separate actor and critic states, and there is no
 gradient clipping (TD3 uses none).
 
 Collection: one environment per seed, episodes of ``episode_length`` steps from x0 ended by a time
@@ -49,7 +49,7 @@ from functools import lru_cache
 import numpy as np
 import torch
 
-from algos.optim import Adam
+from utils.optim import NumpyAdam, TorchAdam
 from utils import envs, networks
 from utils.seeds import RewardWindow
 
@@ -274,7 +274,7 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
     actor = {"K": np.full((M, m, n), cfg.init_gain)}
     critic = {"w": cfg.critic_init_std * np.stack([g.standard_normal((2, n_features(n, m))) for g in init_rngs])}
     target = {"K": actor["K"].copy(), "w": critic["w"].copy()}
-    actor_opt, critic_opt = Adam(actor, cfg.lr), Adam(critic, cfg.lr)
+    actor_opt, critic_opt = NumpyAdam(actor, cfg.lr, maximize=True), NumpyAdam(critic, cfg.lr, maximize=True)
     replay = Replay(M, n, m, cfg.total_steps, L)
     alive = np.ones(M, dtype=bool)
     x0 = np.tile(problem.x0, (M, 1))
@@ -423,7 +423,7 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
 # y = r + gamma min_i Q'_i(x', a')), delayed actor and target updates (once per ``policy_delay``
 # critic updates, Polyak rate ``tau``), and target smoothing a' = clip(mu'(x') + clip(N(0, s^2), -c, c), -b, b).
 # The actor ascends the mean of Q_1(x, mu_theta(x)) over the critic's minibatch. Gradients come from
-# PyTorch; the step is Adam (``utils.networks.Adam``), separate for actor and critics, with no gradient
+# PyTorch; the step is Adam (``utils.optim.TorchAdam``), separate for actor and critics, with no gradient
 # clipping (TD3 uses none).
 #
 # Scoring uses the deterministic actor mu_theta in a long rollout (``envs.score_policy``); the reported
@@ -566,7 +566,7 @@ def train_nn(problem: envs.Problem, seeds: np.ndarray, cfg: NNConfig) -> dict:
     critics = init_critics(init_rngs, n, m, hidden, cfg.critic_out_gain, dev)
     actor_target = [p.detach().clone() for p in actor]
     critics_target = [p.detach().clone() for p in critics]
-    actor_opt, critic_opt = networks.Adam(actor, cfg.lr), networks.Adam(critics, cfg.lr)
+    actor_opt, critic_opt = TorchAdam(actor, cfg.lr), TorchAdam(critics, cfg.lr)
     replay = Replay(M, n, m, cfg.total_steps, L)
     alive = np.ones(M, dtype=bool)
     x0 = np.tile(problem.x0, (M, 1))
