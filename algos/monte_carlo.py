@@ -162,7 +162,9 @@ def train(problem: envs.Problem, seeds: np.ndarray, cfg: Config) -> dict:
         n = table.N[m_idx, s_up, a_up]
         table.Q[m_idx, s_up, a_up] += (g_up - table.Q[m_idx, s_up, a_up]) / n
 
-        telemetry.failure(episode*T,~np.isfinite(table.Q).all(axis=(1,2)),'nonfinite_table')
+        bad = np.zeros(M,dtype=bool)
+        np.logical_or.at(bad,m_idx,~np.isfinite(table.Q[m_idx,s_up,a_up]))
+        telemetry.failure(episode*T,bad,'nonfinite_table')
         if episode in checkpoint_eps:
             score(episode)
 

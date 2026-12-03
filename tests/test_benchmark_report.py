@@ -20,7 +20,7 @@ def test_report_seed_selection_averaging_and_shared_limits(tmp_path):
     assert report['algorithms']['custom_algorithm']['running_mean'] == pytest.approx([.8, .7])
     assert report['training_y_limits'][0] <= .1
     assert report['training_y_limits'][1] >= 1
-    assert len(report['figures']) == 4
+    assert len(report['figures']) == 6
     for f in report['figures']:
         assert (tmp_path/(f['stem']+'.pdf')).exists()
     assert 'custom_algorithm' in (tmp_path/'index.html').read_text()
@@ -128,7 +128,7 @@ def test_single_seed_report_includes_every_variant(tmp_path):
     assert '400-300' in report['algorithm_roles']['td3-nn']
     for name in names:
         assert report['algorithms'][name]['single_seed'] == 3
-    assert len(report['figures']) == 10  # two overlays and four pages per faceted chart
+    assert len(report['figures']) == 12  # paginated panels plus ECDF and success rates
     assert 'seeds_and_mean_04' in {f['stem'] for f in report['figures']}
 
 
@@ -148,7 +148,7 @@ def test_exact_nlqr_description_and_color_metadata(tmp_path):
     assert max(definition['diagnostics']['validation'].values()) < 1e-10
     assert definition['diagnostics']['policy_minus_linear_max_abs'] > 0
     assert report['algorithm_colors'] == {'ppo-nn':color('ppo-nn')}
-    assert len(report['figures']) == 4
+    assert len(report['figures']) == 6
     assert not (tmp_path/'exact_problem.pdf').exists()
     assert r'D(x)(u-u^*(x))^2' not in (tmp_path/'report.tex').read_text()
     assert 'Exact problem and solution' not in (tmp_path/'index.html').read_text()

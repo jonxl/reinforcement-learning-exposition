@@ -11,6 +11,22 @@ from algos import ppo, td_mpc2
 from utils import envs
 
 
+def assert_run_results_equal(a, b, *, rtol, atol):
+    assert a.keys() == b.keys()
+    for key in a:
+        if key.endswith('_seconds'):
+            for result in (a, b):
+                assert np.isfinite(result[key]).all()
+                assert (result[key] >= 0).all()
+                assert (np.diff(result[key], axis=1) >= 0).all()
+        elif key == 'seed_batch_index':
+            continue  # Scheduling can partition the same seeds differently.
+        elif a[key].dtype.kind in 'US':
+            np.testing.assert_array_equal(a[key], b[key])
+        else:
+            np.testing.assert_allclose(a[key], b[key], rtol=rtol, atol=atol, equal_nan=True)
+
+
 def test_flags_and_cuda_discovery(monkeypatch):
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda i: f"test GPU {i}")
     monkeypatch.setattr(gpu, '_probe_cuda', lambda device: None)
@@ -70,8 +86,10 @@ def test_fallback_batches_match_cpu_run(tmp_path,monkeypatch):
     with pytest.warns(RuntimeWarning,match='falling back'):
         gpu=rollouts.run('ppo-nn',n_seeds=3,workers=1,gamma=.5,overrides=overrides,out_dir=tmp_path/'gpu',device='gpu',seed_batch_size=2)
     a,_=rollouts.load(cpu); b,meta=rollouts.load(gpu)
-    for key in a: np.testing.assert_allclose(a[key],b[key],rtol=1e-12,atol=1e-12,equal_nan=True)
-    assert meta['execution'] == dict(requested='gpu',devices=['cpu'],seed_batch_size=2,batches=2)
+    assert_run_results_equal(a,b,rtol=1e-12,atol=1e-12)
+    assert {k:v for k,v in meta['execution'].items() if k != 'device_names'} == dict(
+        requested='gpu',devices=['cpu'],seed_batch_size=2,batches=2)
+    assert set(meta['execution']['device_names']) == {'cpu'}
 
 
 def test_two_workers_share_one_gpu_concurrently(monkeypatch):
@@ -103,9 +121,7 @@ def test_cuda_multiworker_matches_singleworker(tmp_path, algorithm):
                             out_dir=tmp_path/str(workers), device='gpu',
                             seed_batch_size=2, workers_per_gpu=workers)
         runs.append(rollouts.load(path))
-    for key in runs[0][0]:
-        np.testing.assert_allclose(runs[0][0][key], runs[1][0][key],
-                                   rtol=1e-7, atol=1e-8, equal_nan=True)
+    assert_run_results_equal(runs[0][0], runs[1][0], rtol=1e-7, atol=1e-8)
     assert runs[1][1]['workers'] == min(2, 2 * len(runs[1][1]['execution']['devices']))
 
 
