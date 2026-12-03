@@ -42,6 +42,7 @@ Known issue: with the default settings the critics' TD learning is unstable; see
 """
 
 from __future__ import annotations
+from utils import telemetry
 
 from dataclasses import asdict, dataclass
 from functools import lru_cache
@@ -310,6 +311,7 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
         smooth = smooth_std * np.stack([g.standard_normal((size, B, m)) for g in replay_rngs], axis=1)
         return explore, warm, pick, np.clip(smooth, -smooth_clip, smooth_clip, out=smooth)
 
+    @telemetry.checkpoint()
     def score(step: int) -> None:
         reward, count = rewards.flush()
         out["training_stage_reward"].append(reward)
@@ -318,7 +320,7 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
         gaps = np.ones(M)
         unstable = np.ones(M, dtype=bool)
         if alive.any():
-            gaps[alive], unstable[alive] = envs.score_gains(problem, K[alive], cfg.eval_horizon)
+            gaps[alive], unstable[alive] = envs.score_gains(problem, K[alive], cfg.eval_horizon, seed_indices=np.flatnonzero(alive))
         a0 = actions(K, x0[:, None])
         if bound is not None:
             np.clip(a0, -bound, bound, out=a0)
@@ -336,6 +338,7 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
 
     score(0)
     for t in range(1, cfg.total_steps + 1):
+        telemetry.interactions(1,alive)
         j = (t - 1) % BLOCK
         if j == 0:
             drain()
@@ -352,6 +355,7 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
         x_next = problem.dynamics(x, u)
         bad = ~(np.abs(x_next) <= envs.BLOWUP).all(axis=1)  # NaN fails the comparison too
         if bad.any():
+            telemetry.failure(t,bad,'nonfinite_or_blowup_transition')
             fail(bad)
         if not alive.all():
             dead = ~alive
@@ -376,6 +380,7 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
                     target[k] = cfg.tau * params[k] + (1.0 - cfg.tau) * target[k]
             finite = np.isfinite(critic["w"]).all(axis=(1, 2)) & np.isfinite(actor["K"]).all(axis=(1, 2))
             if not finite.all():
+                telemetry.failure(t,~finite,'nonfinite_parameters')
                 fail(~finite)
 
         if t in checkpoints:
@@ -617,6 +622,7 @@ def train_nn(problem: envs.Problem, seeds: np.ndarray, cfg: NNConfig) -> dict:
         smooth = smooth_std * np.stack([g.standard_normal((size, B, m)) for g in replay_rngs], axis=1)
         return explore, warm, pick, np.clip(smooth, -smooth_clip, smooth_clip, out=smooth)
 
+    @telemetry.checkpoint()
     def score(step: int) -> None:
         reward, count = rewards.flush()
         out["training_stage_reward"].append(reward)
@@ -639,6 +645,7 @@ def train_nn(problem: envs.Problem, seeds: np.ndarray, cfg: NNConfig) -> dict:
 
     score(0)
     for t in range(1, cfg.total_steps + 1):
+        telemetry.interactions(1,alive)
         j = (t - 1) % BLOCK
         if j == 0:
             drain()
@@ -656,6 +663,7 @@ def train_nn(problem: envs.Problem, seeds: np.ndarray, cfg: NNConfig) -> dict:
             x_next = problem.dynamics(x, u)
         bad = ~(np.abs(x_next) <= envs.BLOWUP).all(axis=1)  # NaN fails the comparison too
         if bad.any():
+            telemetry.failure(t,bad,'nonfinite_or_blowup_transition')
             fail(bad)
         if not alive.all():
             dead = ~alive
@@ -693,6 +701,7 @@ def train_nn(problem: envs.Problem, seeds: np.ndarray, cfg: NNConfig) -> dict:
                 finite &= networks.finite_by_seed([p.reshape(M, -1) for p in critics])
             finite = finite.cpu().numpy()
             if not finite.all():
+                telemetry.failure(t,~finite & alive,'nonfinite_parameters')
                 fail(~finite & alive)
 
         if t in checkpoints:

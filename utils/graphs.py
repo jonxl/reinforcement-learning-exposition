@@ -22,6 +22,7 @@ import json
 from pathlib import Path
 
 import matplotlib
+import hashlib
 import matplotlib.ticker
 
 matplotlib.use("Agg")
@@ -86,9 +87,10 @@ def apply_style() -> None:
 
 def color(name: str) -> str:
     name = canonical_name(name)
-    if name not in ALGO_SLOT:
-        ALGO_SLOT[name] = len(ALGO_SLOT)
-    return SLOTS[ALGO_SLOT[name] % len(SLOTS)]
+    slot = ALGO_SLOT.get(name)
+    if slot is None:
+        slot = int.from_bytes(hashlib.sha256(name.encode()).digest()[:4], "big")
+    return SLOTS[slot % len(SLOTS)]
 
 
 def label(name: str) -> str:
@@ -222,8 +224,8 @@ def plot_runs(curve, ax=None, max_runs=None):
     for g in curve.gaps[:max_runs]:
         ax.plot(curve.steps, values(g), color=col, alpha=0.12, lw=0.7)
     lo, hi = curve.envelope()
-    ax.plot(curve.steps, values(lo), color=INK_2, lw=0.9, ls=":")
-    ax.plot(curve.steps, values(hi), color=INK_2, lw=0.9, ls=":")
+    ax.plot(curve.steps, values(lo), color=col, lw=0.9, ls=":")
+    ax.plot(curve.steps, values(hi), color=col, lw=0.9, ls=":")
     ax.plot(curve.steps, values(curve.mean()), color=col, lw=2.0)
     linear = _individual_gap_axis(ax, curve)
     shown = curve.n_seeds if max_runs is None else min(max_runs, curve.n_seeds)
@@ -289,7 +291,7 @@ def plot_bias_variance(curve, K_star, curvature, ax=None):
 
 
 def plot_running_means(curve, ax=None, checkpoint=-1, delta=0.05, n_orderings=20):
-    """Strong law: running averages over seeds, inside the Hoeffding funnel around the final mean."""
+    """Running averages with pointwise Hoeffding intervals around one ordering."""
     ax = _ax(ax)
     col = color(curve.name)
     paths = curve.running_means(checkpoint, n_orderings)
@@ -299,17 +301,20 @@ def plot_running_means(curve, ax=None, checkpoint=-1, delta=0.05, n_orderings=20
         ax.plot(m, values(p), color=col, alpha=0.35, lw=0.8)
     center = curve.mean()[checkpoint]
     eps = np.array([lc.hoeffding_eps(k, delta) for k in m])
-    ax.plot(m, values(np.clip(center + eps, 0, 1)), color=INK_2, lw=0.9, ls=":")
-    ax.plot(m, values(np.clip(center - eps, 0, 1)), color=INK_2, lw=0.9, ls=":")
-    ax.axhline(values(center), color=INK_2, ls="-", lw=1.0)
+    lo, hi = np.clip(paths[0]-eps, 0, 1), np.clip(paths[0]+eps, 0, 1)
+    ax.fill_between(m, values(lo), values(hi), color=col, alpha=.12)
+    ax.plot(m, values(lo), color=col, lw=.9, ls=":")
+    ax.plot(m, values(hi), color=col, lw=.9, ls=":")
+    ax.plot(m, values(paths[0]), color=col, lw=2)
+    ax.axhline(values(center), color=col, ls="--", lw=1)
     linear = _individual_gap_axis(ax, curve)
     step = curve.steps[checkpoint]
     _finish(
         ax,
         [curve],
         f"Running mean over seeds: {label(curve.name)}",
-        f"at step {_steps_label(step)}, {paths.shape[0]} random seed orders; solid: all-seed mean; "
-        "dotted: Hoeffding ±ε(M); dashed: optimum",
+        f"at step {_steps_label(step)}; thick: one seed order; dashed: full-sample mean; "
+        f"band: pointwise {100*(1-delta):g}% Hoeffding interval (independent seeds; not simultaneous)",
         xlabel="number of seeds M",
         ylabel=f"running mean of the gap  ({'linear' if linear else 'log'} scale)",
         legend=False,

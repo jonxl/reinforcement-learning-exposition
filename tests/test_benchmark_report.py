@@ -128,6 +128,50 @@ def test_single_seed_report_includes_every_variant(tmp_path):
     assert '400-300' in report['algorithm_roles']['td3-nn']
     for name in names:
         assert report['algorithms'][name]['single_seed'] == 3
+    assert len(report['figures']) == 10  # two overlays and four pages per faceted chart
+    assert 'seeds_and_mean_04' in {f['stem'] for f in report['figures']}
+
+
+def test_exact_nlqr_description_and_color_metadata(tmp_path):
+    from utils.envs import EnergyNLQRProblem, generate_parameters
+    from utils.graphs import color
+    params = generate_parameters(1, seed=3, profile='aggressive')[0]
+    problem = EnergyNLQRProblem(**params)
+    curve, arrays, meta = run('ppo-nn')
+    meta.update(problem_params=params,J_star=problem.J_star)
+    report = problem_report([(curve,arrays,meta)],tmp_path)
+    from utils.benchmarks import problem_description
+    import matplotlib.pyplot as plt
+    definition = problem_description(meta, lambda fig, *args: plt.close(fig))
+    assert definition['parameters']['alpha'] == params['alpha']
+    assert definition['diagnostics']['local_open_loop_spectral_radius'] > 1
+    assert max(definition['diagnostics']['validation'].values()) < 1e-10
+    assert definition['diagnostics']['policy_minus_linear_max_abs'] > 0
+    assert report['algorithm_colors'] == {'ppo-nn':color('ppo-nn')}
+    assert len(report['figures']) == 4
+    assert not (tmp_path/'exact_problem.pdf').exists()
+    assert r'D(x)(u-u^*(x))^2' not in (tmp_path/'report.tex').read_text()
+    assert 'Exact problem and solution' not in (tmp_path/'index.html').read_text()
+    assert 'Nonlinear problem notes' in (tmp_path/'report.tex').read_text()
+    assert 'nonlinear-problems.pdf' in (tmp_path/'index.html').read_text()
+
+
+def test_algorithm_colors_independent_of_order_and_statistical_bands():
+    import matplotlib.pyplot as plt
+    from matplotlib.colors import to_rgba
+    from utils.graphs import color, plot_running_means, ALGO_SLOT
+    names = ['ppo-nn','td-mpc2-lg','custom-one','custom-two']
+    before = dict(ALGO_SLOT)
+    colors = {name:color(name) for name in names}
+    assert {name:color(name) for name in reversed(names)} == colors
+    assert ALGO_SLOT == before
+    assert color('ppo') == color('ppo-nn')
+    ax = plot_running_means(run('ppo-nn')[0])
+    assert tuple(ax.collections[0].get_facecolor()[0][:3]) == to_rgba(color('ppo-nn'))[:3]
+    # The final three algorithm lines are both bounds, the selected path, and sample mean.
+    for line in ax.lines[:24]:
+        assert line.get_color() == color('ppo-nn')
+    plt.close(ax.figure)
 
 
 def test_missing_tex_tools_preserves_source(tmp_path, monkeypatch):

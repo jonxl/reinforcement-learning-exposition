@@ -3,11 +3,11 @@
 * TD-MPC2-NN (``NNConfig``, ``NNLearner``, ``train_nn``): neural encoder, latent dynamics, cost model,
   Gaussian actor prior and distributional critic ensemble with a sampling (MPPI/CEM) planner.
   PyTorch, CPU or CUDA; runs on every registered problem.
-* TD-MPC2-LG (``LQConfig``, ``LQLearner``, ``lq_plan``, ``LGConfig``, ``train_lg``): the bounded scalar
-  linear/quadratic adaptation with closed-form gradients and a numba planner kernel; ``lqr_bounded`` only.
-  Its certified evaluator (``evaluate_bounded``, ``score_td``) and episode replay live here too.
+* TD-MPC2-LG (``LGConfig``, ``VectorLQLearner``, ``train_lg``): vector linear/quadratic
+  adaptation using the supplied environment. Structured losses use CPU autograd.
+  The original scalar learner/planner and ``train_lg_scalar`` remain for published reproductions.
 
-numba is the optional ``lq`` extra; only the TD-MPC2-LG planner needs it.
+numba is the optional ``lq`` extra; only the original scalar reproduction needs it.
 """
 from collections import deque
 from dataclasses import dataclass, asdict
@@ -19,7 +19,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from utils import envs, networks, progress
+from utils import envs, networks, progress, telemetry
 from utils.optim import NumpyAdam, TorchAdam
 from utils.envs import BoundedScalarLQR, scalar_lqr
 from utils.networks import per_seed_mean, finite
@@ -505,6 +505,7 @@ def evaluate_nn(learner, problem, cfg):
         return action
 
     result = envs.Env(problem, M*S).evaluate(policy, cfg.eval_horizon)
+    telemetry.observe(result,streams=S)
     costs = result['J'].reshape(M, S)
     terminal = np.abs(result['final_state']).max(axis=-1).reshape(M, S)
     mean_cost = costs.mean(axis=1)
@@ -528,6 +529,7 @@ def train_nn(problem, seeds, cfg):
     reward_window = RewardWindow(M)
     history = []
 
+    @telemetry.checkpoint()
     def score(step):
         progress.update(seeds, step, cfg.total_steps, f'updates {learner.updates.max()}', 'evaluating')
         reward, count = reward_window.flush()
@@ -539,6 +541,7 @@ def train_nn(problem, seeds, cfg):
 
     score(0)
     for step in range(1, cfg.total_steps+1):
+        telemetry.interactions(1,learner.alive)
         progress.update(seeds, step-1, cfg.total_steps, f'updates {learner.updates.max()}')
         if step <= cfg.warmup:
             bound = learner.bound or cfg.max_std
@@ -549,6 +552,7 @@ def train_nn(problem, seeds, cfg):
             cost = problem.stage_cost(x, action)
             xp = problem.dynamics(x, action)
         learner.alive &= np.isfinite(cost) & np.isfinite(xp).all(axis=1) & (np.abs(xp).max(axis=1) <= envs.BLOWUP)
+        telemetry.failure(step,~learner.alive,'nonfinite_or_blowup_transition')
         # Every seed writes in lockstep; a failed seed's rows are never sampled.
         replay.add(x, action, cost, xp, episode)
         reward_window.add((-cost)[None], failed=~learner.alive)
@@ -557,6 +561,7 @@ def train_nn(problem, seeds, cfg):
             learner.update(*replay.sample_seeds(learner.streams['replay'], cfg.batch_size, cfg.horizon,
                                                 learner.alive))
             reward_window.total[~learner.alive] = -np.inf
+        telemetry.failure(step,~learner.alive,'nonfinite_training_update')
         if step % cfg.episode_length == 0:
             x[:] = problem.x0
             episode += 1
@@ -916,15 +921,20 @@ def run_td(seeds, steps, cfg, n_checkpoints=20, observer=None):
 # The original learner, planner, replay, warmup, and certified evaluator are reused.
 # ================================================================================================
 
-SUPPORTED_PROBLEMS = ('lqr_bounded',)
-
 @dataclass
 class LGConfig(LQConfig):
+    # The general runner takes discount and physical bounds from the problem.
+    # Inherited gamma is for scalar reproduction; bound also sets unbounded-task warmup range.
     total_steps: int = 1_000_000
     n_checkpoints: int = 20
+    warmup: int = 2500
+    episode_length: int = 500
+    replay_capacity: int = 100_000
+    eval_horizon: int = envs.EVAL_HORIZON
+    eval_streams: int = 3
 
 
-def train_lg(problem, seeds, cfg):
+def train_lg_scalar(problem, seeds, cfg):
     if not isinstance(problem, BoundedScalarLQR):
         raise ValueError('TD-MPC2-LQ supports only lqr_bounded; use main.py matched-lq')
     if cfg.gamma != problem.gamma or cfg.bound != problem.action_bound:
@@ -952,3 +962,255 @@ def train_lg(problem, seeds, cfg):
                failure_records=result['failures'])
     out['parameters'] = result['parameters']
     return out
+
+
+class VectorLQLearner:
+    """Dimension-independent linear dynamics, quadratic costs/Qs and Gaussian prior.
+
+    Flat per-seed parameters retain the original 16-column layout when n=m=1.
+    Autograd differentiates structured equations, not a neural network. Planning
+    uses NumPy; parameters and optimizer state remain independent across seeds.
+    """
+    def __init__(self, problem, seeds, cfg):
+        self.cfg, self.seeds = cfg, np.asarray(seeds)
+        self.n, self.a = problem.n_state, problem.n_control
+        self.gamma = problem.gamma
+        self.bound = getattr(problem, 'action_bound', None)
+        self.count = len(seeds)
+        self.ij = np.triu_indices(self.n+self.a)
+        self.weights = np.where(self.ij[0] == self.ij[1], 1., 2.)
+        self.f = len(self.weights)+1
+        self.model_end = self.n*self.n+self.n*self.a+3*self.f
+        self.actor_end = self.model_end+self.a*self.n
+        self.rng = [[np.random.default_rng(s) for s in np.random.SeedSequence(int(seed)).spawn(4)]
+                    for seed in seeds]
+        self.p = np.zeros((self.count, self.actor_end+self.a))
+        start = self.n*self.n+self.n*self.a
+        self.p[:, start:self.model_end] = np.stack([r[0].normal(0, .01, 3*self.f) for r in self.rng])
+        self.p[:, self.actor_end:] = np.log(.5)
+        self.target = self.p[:, self.model_end-2*self.f:self.model_end].copy()
+        self.mean = np.zeros((self.count, cfg.horizon, self.a))
+        self.scale = np.ones(self.count)
+        self.alive = np.ones(self.count, dtype=bool)
+        self.updates = np.zeros(self.count, dtype=int)
+        self.optimizers = [NumpyAdam({'p': self.p[:, sl]}, cfg.lr)
+                           for sl in (slice(0, self.model_end), slice(self.model_end, None))]
+
+    def parts(self, p):
+        M, n, a, f = self.count, self.n, self.a, self.f
+        end = n*n+n*a
+        return (p[:, :n*n].reshape(M,n,n), p[:, n*n:end].reshape(M,n,a),
+                p[:, end:end+f], p[:, end+f:end+2*f], p[:, end+2*f:end+3*f],
+                p[:, self.model_end:self.actor_end].reshape(M,a,n), p[:, self.actor_end:])
+
+    def phi(self, x, u):
+        if isinstance(x, torch.Tensor):
+            z = torch.cat((x,u), -1)
+            values = z[..., self.ij[0]]*z[..., self.ij[1]]*torch.as_tensor(self.weights)
+            return torch.cat((values, torch.ones_like(z[..., :1])), -1)
+        z = np.concatenate((x,u), -1)
+        return np.concatenate((z[..., self.ij[0]]*z[..., self.ij[1]]*self.weights,
+                               np.ones_like(z[..., :1])), -1)
+
+    def q(self, w, x, u):
+        return (self.phi(x,u)*w[:,None,:]).sum(-1)
+
+    def prior(self, x, eps, p=None):
+        p = self.p if p is None else p
+        *_, K, logstd = self.parts(p)
+        if isinstance(p, torch.Tensor):
+            raw = -torch.einsum('mbn,man->mba', x,K)+logstd[:,None].exp()*eps
+            return raw.clamp(-self.bound,self.bound) if self.bound is not None else raw
+        raw = -np.einsum('mbn,man->mba',x,K)+np.exp(logstd[:,None])*eps
+        return np.clip(raw,-self.bound,self.bound) if self.bound is not None else raw
+
+    def model_loss(self, p, x, u, cost, targets):
+        A,B,c,q1,q2,_,_ = self.parts(p)
+        H, batch = u.shape[2], u.shape[1]
+        z = [x[:,:,0]]
+        loss = torch.zeros(self.count, dtype=p.dtype)
+        for h in range(H):
+            state, action = z[-1], u[:,:,h]
+            prediction = torch.einsum('mbn,mkn->mbk',state,A)+torch.einsum('mba,mka->mbk',action,B)
+            weight = self.cfg.rho**h/(batch*H)
+            loss = loss+weight*(20*(prediction-x[:,:,h+1]).square().sum((1,2))
+                +.1*(self.q(c,state,action)-cost[:,:,h]).square().sum(1)
+                +.05*sum((self.q(q,state,action)-targets[:,:,h]).square().sum(1) for q in (q1,q2)))
+            z.append(prediction)
+        return loss, torch.stack(z,2)
+
+    def actor_loss(self, p, z, eps):
+        M, batch, H, n = z.shape
+        state = z.reshape(M,batch*H,n)
+        action = self.prior(state,eps.reshape(M,batch*H,self.a),p)
+        _,_,_,q1,q2,_,logstd = self.parts(p)
+        weight = self.cfg.rho**torch.arange(H, dtype=p.dtype)/(batch*H)
+        cost = self.q((q1+q2)/2,state,action).reshape(M,batch,H)
+        entropy = (logstd+.5*np.log(2*np.pi*np.e)).sum(1)
+        return (cost*weight).sum((1,2))/torch.as_tensor(self.scale)-self.cfg.entropy*entropy*weight.sum()*batch
+
+    def update(self, x, u, cost):
+        x,u,cost = [v.to(torch.float64) for v in (x,u,cost)]
+        p = torch.tensor(self.p, requires_grad=True)
+        with torch.no_grad():
+            xp = x[:,:,1:].reshape(self.count,-1,self.n)
+            noise = np.stack([r[2].standard_normal((xp.shape[1],self.a)) for r in self.rng])
+            action = self.prior(xp,torch.as_tensor(noise),p)
+            target = torch.as_tensor(self.target)
+            values = torch.maximum(self.q(target[:,:self.f],xp,action),self.q(target[:,self.f:],xp,action))
+            targets = cost+self.gamma*values.reshape(cost.shape)
+        loss,z = self.model_loss(p,x,u,cost,targets)
+        self._step(p,loss,False)
+        p = torch.tensor(self.p, requires_grad=True)
+        noise = torch.as_tensor(np.stack([r[2].standard_normal(tuple(z.shape[1:-1])+(self.a,)) for r in self.rng]))
+        with torch.no_grad():
+            probe = self.prior(z[:,:,0],noise[:,:,0],p)
+            _,_,_,q1,q2,_,_ = self.parts(p)
+            values = self.q((q1+q2)/2,z[:,:,0],probe).numpy()
+            spread = np.maximum(np.percentile(values,95,axis=1)-np.percentile(values,5,axis=1),1.)
+            self.scale = np.where(self.alive,.99*self.scale+.01*spread,self.scale)
+        self._step(p,self.actor_loss(p,z.detach(),noise),True)
+        keep = self.alive[:,None]
+        self.target[:] = np.where(keep,(1-self.cfg.tau)*self.target+
+            self.cfg.tau*self.p[:,self.model_end-2*self.f:self.model_end],self.target)
+        self.updates += self.alive
+
+    def _step(self, p, loss, actor):
+        sl = slice(self.model_end,None) if actor else slice(0,self.model_end)
+        g = torch.autograd.grad(loss.sum(),p)[0].numpy()[:,sl]
+        good = np.isfinite(g).all(1)&np.isfinite(loss.detach().numpy())
+        self.alive &= good
+        g = np.where(self.alive[:,None],g,0.)
+        g *= np.minimum(1,20/(np.linalg.norm(g,axis=1)+1e-12))[:,None]
+        optimizer = self.optimizers[int(actor)]
+        before = self.p[:,sl].copy(), optimizer.m['p'].copy(), optimizer.v['p'].copy()
+        with np.errstate(over='ignore', invalid='ignore'):
+            optimizer.step({'p':self.p[:,sl]}, {'p':g},self.alive)
+        good = (np.isfinite(self.p[:,sl]).all(1)&np.isfinite(optimizer.m['p']).all(1)
+                &np.isfinite(optimizer.v['p']).all(1))
+        self.alive &= good
+        for destination, previous in zip((self.p[:,sl],optimizer.m['p'],optimizer.v['p']),before):
+            destination[~good] = previous[~good]
+
+    def plan(self, x, rngs=None, reset=False, training=False):
+        c = self.cfg
+        rngs = rngs if rngs is not None else [r[1] for r in self.rng]
+        normal = lambda shape: np.stack([r.standard_normal(shape) for r in rngs])
+        clip = lambda u: np.clip(u,-self.bound,self.bound) if self.bound is not None else u
+        A,B,cost,q1,q2,_,_ = self.parts(self.p)
+        dynamics = lambda z,u: np.einsum('mbn,mkn->mbk',z,A)+np.einsum('mba,mka->mbk',u,B)
+        if reset:
+            self.mean[:] = 0
+        mean = np.zeros_like(self.mean)
+        mean[:,:-1] = self.mean[:,1:]
+        std = np.full_like(mean,2.)
+        z = np.broadcast_to(x[:,None],(self.count,c.prior_candidates,self.n)).copy()
+        prior = np.empty((self.count,c.prior_candidates,c.horizon,self.a))
+        for h in range(c.horizon):
+            prior[:,:,h] = self.prior(z,normal((c.prior_candidates,self.a)))
+            z = dynamics(z,prior[:,:,h])
+        bad = np.zeros(self.count,dtype=bool)
+        for _ in range(c.iterations):
+            actions = clip(mean[:,None]+std[:,None]*normal((c.candidates,c.horizon,self.a)))
+            actions[:,:c.prior_candidates] = prior
+            z = np.broadcast_to(x[:,None],(self.count,c.candidates,self.n)).copy()
+            score = np.zeros((self.count,c.candidates))
+            for h in range(c.horizon):
+                score += self.gamma**h*self.q(cost,z,actions[:,:,h])
+                z = dynamics(z,actions[:,:,h])
+            score += self.gamma**c.horizon*self.q((q1+q2)/2,z,self.prior(z,normal((c.candidates,self.a))))
+            bad |= ~np.isfinite(score).all(1)
+            score[bad] = 0
+            idx = np.argsort(score,axis=1)[:,:c.elites]
+            elite = np.take_along_axis(actions,idx[:,:,None,None],axis=1)
+            scores = np.take_along_axis(score,idx,axis=1)
+            weights = np.exp(-.5*(scores-scores.min(1,keepdims=True)))
+            weights /= weights.sum(1,keepdims=True)
+            mean = (elite*weights[:,:,None,None]).sum(1)
+            std = np.clip(np.sqrt(((elite-mean[:,None])**2*weights[:,:,None,None]).sum(1)),.05,2.)
+        chosen = np.array([r.choice(c.elites,p=w) for r,w in zip(rngs,weights)])
+        action = elite[np.arange(self.count),chosen,0]
+        if training:
+            action = action+std[:,0]*normal((self.a,))
+        self.mean[:] = mean
+        action = clip(action)
+        action[bad] = np.nan
+        return action
+
+
+def train_lg(problem, seeds, cfg):
+    """Train the structured variant on the supplied environment, of any dimension."""
+    if (min(cfg.total_steps,cfg.n_checkpoints,cfg.horizon,cfg.batch,cfg.update_every,
+            cfg.episode_length,cfg.replay_capacity,cfg.eval_horizon,cfg.eval_streams) < 1
+        or cfg.warmup < cfg.horizon or cfg.episode_length < cfg.horizon
+        or cfg.replay_capacity < cfg.horizon or not 1 <= cfg.elites <= cfg.candidates
+        or not 0 <= cfg.prior_candidates <= cfg.candidates or cfg.iterations < 1
+        or cfg.lr <= 0 or not 0 < cfg.tau <= 1 or not 0 < cfg.rho <= 1
+        or cfg.bound <= 0 or cfg.entropy < 0
+        or not np.isfinite([cfg.lr,cfg.tau,cfg.rho,cfg.bound,cfg.entropy]).all()):
+        raise ValueError('Invalid structured TD-MPC2 configuration')
+    learner = VectorLQLearner(problem,seeds,cfg)
+    M = len(seeds)
+    replay = Replay(min(cfg.replay_capacity,cfg.total_steps),problem.n_state,problem.n_control,seeds=M)
+    x = np.broadcast_to(problem.x0,(M,problem.n_state)).copy()
+    checkpoints = set(np.linspace(0,cfg.total_steps,cfg.n_checkpoints+1,dtype=int))
+    rewards, history = RewardWindow(M), []
+
+    @telemetry.checkpoint()
+    def score(step):
+        progress.update(seeds,step,cfg.total_steps,'','evaluating')
+        before = learner.mean.copy()
+        results = []
+        try:
+            for stream in range(cfg.eval_streams):
+                learner.mean[:] = 0
+                rngs = [np.random.default_rng(910000+stream) for _ in seeds]
+                results.append(envs.Env(problem,M).evaluate(lambda state: learner.plan(state,rngs),cfg.eval_horizon))
+                telemetry.observe(results[-1])
+        finally:
+            learner.mean[:] = before
+        costs = np.mean([r['J'] for r in results],axis=0)
+        if np.any(costs < problem.J_star*(1-1e-6)):
+            raise ValueError('Evaluation cost below exact optimum; increase eval_horizon')
+        reward,count = rewards.flush()
+        history.append(dict(steps=step,gaps=np.where(learner.alive,np.maximum(0,1-problem.J_star/costs),1.),
+            final_abs_state=np.mean([np.abs(r['final_state']).max(1) for r in results],axis=0),
+            diverged=~learner.alive.copy(),evaluation_diverged=np.any([r['diverged'] for r in results],axis=0),
+            training_stage_reward=reward,training_reward_count=count,parameters=learner.p.copy(),
+            updates=learner.updates.copy()))
+
+    score(0)
+    for step in range(1,cfg.total_steps+1):
+        telemetry.interactions(1,learner.alive)
+        progress.update(seeds,step-1,cfg.total_steps,f'updates {learner.updates.max()}')
+        if step <= cfg.warmup:
+            bound = learner.bound if learner.bound is not None else cfg.bound
+            u = np.stack([r[1].uniform(-bound,bound,problem.n_control) for r in learner.rng])
+        else:
+            u = learner.plan(x,training=True,reset=(step-1)%cfg.episode_length == 0)
+        with np.errstate(over='ignore',invalid='ignore'):
+            cost, xp = problem.stage_cost(x,u), problem.dynamics(x,u)
+        learner.alive &= np.isfinite(cost)&np.isfinite(xp).all(1)&np.isfinite(u).all(1)&(np.abs(xp).max(1)<=envs.BLOWUP)
+        telemetry.failure(step,~learner.alive,'nonfinite_or_blowup_transition')
+        replay.add(x,u,cost,xp,(step-1)//cfg.episode_length)
+        rewards.add((-cost)[None],failed=~learner.alive)
+        x = np.where(learner.alive[:,None],xp,0.)
+        if learner.alive.any() and step >= cfg.warmup and (step-cfg.warmup)%cfg.update_every == 0:
+            repeats = int(np.ceil(cfg.warmup/cfg.update_every)) if step == cfg.warmup else 1
+            for _ in range(repeats):
+                learner.update(*replay.sample_seeds([r[2] for r in learner.rng],cfg.batch,cfg.horizon,learner.alive))
+            rewards.total[~learner.alive] = -np.inf
+        telemetry.failure(step,~learner.alive,'nonfinite_training_update')
+        if step%cfg.episode_length == 0:
+            x[:] = problem.x0
+        if step in checkpoints:
+            score(step)
+    result = {key:np.stack([r[key] for r in history],axis=1) for key in history[0] if key != 'steps'}
+    result['steps'] = np.array([r['steps'] for r in history])
+    result['config'] = asdict(cfg)
+    result['evaluation_protocol'] = dict(planner_streams=list(range(910000,910000+cfg.eval_streams)),
+        score='gap of mean cost over fixed planner streams',action_bound=learner.bound,
+        implementation='Vector linear dynamics, quadratic cost and twin critics; Gaussian linear prior',
+        gamma=problem.gamma,n_state=problem.n_state,n_control=problem.n_control)
+    progress.finish(seeds)
+    return result

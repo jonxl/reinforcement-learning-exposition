@@ -1,0 +1,649 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath,amssymb,graphicx,booktabs}
+\usepackage[colorlinks=true,linkcolor=blue]{hyperref}
+\usepackage{bookmark}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{6pt}
+\title{Ten Nonlinear Control Problems\\\large Exact dynamics, optimal feedback, and reference solutions}
+\author{Reinforcement Learning Exposition}
+\date{}
+\begin{document}
+\maketitle
+\section*{Which ten problems?}
+This problem set records the ten instances selected by the current
+\texttt{scripts/compare-all.sh}: family \texttt{nlqr\_energy}, profile
+\texttt{moderate}, generator seed 0, discount $\gamma=0.99$.
+Numbered problems 1--10 correspond to saved IDs \texttt{nlqr\_00}--\texttt{nlqr\_09}.
+These are the current batch's moderate instances, not the separate previously saved
+aggressive 100-seed experiment. The full-precision coefficient tables below freeze
+this set independently of future generator changes.
+
+All problems have state $x=(x_1,x_2)^\top\in\mathbb R^2$, scalar action
+$u\in\mathbb R$, initial state $x_0=(1,-1)^\top$, deterministic dynamics,
+and no process noise or action clipping. The objective is infinite-horizon discounted
+cost minimization. Training resets and rollout truncation are algorithm settings,
+not terminal conditions of these mathematical problems.
+
+The moderate generator enforces open-loop contraction in the $P$ metric.
+These are genuinely nonlinear equations, but they are not a certified separation
+benchmark against all linear policies. A linear controller may approximate the optimum
+well along the trajectory from $x_0$. No instance was selected here using learning
+performance or a search for the best linear controller.
+
+\tableofcontents
+\clearpage
+\section{Common construction and solution certificate}
+For positive $p_1,p_2,r$, $0<\beta<1$, define
+\begin{align*}
+P&=\operatorname{diag}(p_1,p_2), & Q&=\beta P, & V(x)&=x^\top Px,\\
+g(x)&=p\cos(kx_1), & \theta(x)&=\theta_0+\alpha\tanh(\kappa x_1x_2),\\
+D(x)&=r+\gamma p_2g(x)^2,&
+M(x)&=\operatorname{diag}\left(\gamma p_1,\frac{\gamma p_2r}{D(x)}\right),\\
+\mathcal R(\theta)&=\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix},&
+f(x)&=M(x)^{-1/2}\mathcal R(\theta(x))\sqrt{1-\beta}\,P^{1/2}x.
+\end{align*}
+The dynamics, stage cost, and objective are
+\[
+x_{t+1}=f(x_t)+\begin{pmatrix}0\\g(x_t)\end{pmatrix}u_t,
+\qquad \ell(x,u)=\beta x^\top Px+ru^2,
+\qquad J(\pi;x_0)=\sum_{t\ge0}\gamma^t\ell(x_t,\pi(x_t)).
+\]
+For a coordinate implementation, the drift is equivalently
+\begin{align*}
+f_1(x)&=\sqrt{\frac{1-\beta}{\gamma}}
+ \left(\cos\theta(x)x_1-\sqrt{p_2/p_1}\sin\theta(x)x_2\right),\\
+f_2(x)&=\sqrt{\frac{(1-\beta)D(x)}{\gamma r}}
+ \left(\sqrt{p_1/p_2}\sin\theta(x)x_1+\cos\theta(x)x_2\right).
+\end{align*}
+\subsection{Why the solution is exact and the action unique}
+Rotation preserves Euclidean energy, hence
+$f(x)^\top M(x)f(x)=(1-\beta)V(x)$. Completing the square in the action gives
+\begin{align*}
+u^*(x)&=-\frac{\gamma p_2g(x)f_2(x)}{D(x)},\\
+\ell(x,u)+\gamma V\bigl(f(x)+(0,g(x)u)^\top\bigr)-V(x)
+ &=D(x)(u-u^*(x))^2\ge0.
+\end{align*}
+Since $D(x)\ge r>0$, the Bellman minimizer is unique at every state, including
+states with $g(x)=0$, where $u^*(x)=0$.
+For any finite-cost policy, $\ell(x,u)\ge\beta V(x)$ implies
+$\gamma^T V(x_T)\to0$. Summing the identity therefore proves $J(\pi;x_0)\ge V(x_0)$.
+Under $u^*$, $\gamma V(x_{t+1})\le(1-\beta)V(x_t)$, so the discounted tail vanishes
+and equality is attained. Thus $V^*(x)=x^\top Px$ globally and
+$J^*(x_0)=p_1+p_2$ for these initial conditions.
+The value is quadratic even though the dynamics and optimal feedback are nonlinear.
+Different parameter sets can share a value function; uniqueness of the optimal
+statewise action does not mean every family member must have a different value function.
+
+\subsection{Linear comparison and interpretation of diagnostics}
+The local linearization has $A=\partial f/\partial x(0)$ and $B=(0,p)^\top$.
+Its Riccati gain equals the derivative of the exact feedback at the origin:
+\[
+K_0=\frac{\gamma p_2p}{r+\gamma p_2p^2}A_{2,:},\qquad
+u_{\mathrm{lin}}(x)=-K_0x.
+\]
+This is a local approximation, not an optimized linear policy for the nonlinear
+problem. The diagnostic $u^*(x)-u_{\mathrm{lin}}(x)$ measures approximation error
+on an $81\times81$ grid over $[-2,2]^2$. Its maximum and RMS do not bound the
+performance of all linear controllers. The open-loop contraction bound is
+\[
+V(f(x))\le C V(x),\qquad
+C=\frac{1-\beta}{\gamma}\left(1+\frac{\gamma p_2p^2}{r}\right)<1.
+\]
+Each figure shows the exact feedback map (color is the action), its difference
+from the local linear feedback, value contours with the optimal trajectory from
+$x_0$, and the first 40 optimal control steps. Colorbars are fitted separately;
+compare their numerical scales. These figures contain no learned policies.
+Numerical residuals below check the energy, Bellman, and completed-square identities
+on the validator's seed-0 sample; they supplement the analytic proof.
+
+\subsection{Problem-set tasks}
+For each instance: (1) reconstruct the coordinate dynamics and cost from its table;
+(2) derive the completed-square identity and optimal feedback;
+(3) verify the exact initial cost and simulate the optimal trajectory;
+(4) compare local linear feedback with the nonlinear optimum, distinguishing a
+policy-map discrepancy from a measured performance gap.
+\clearpage
+\section{Overview}
+\begin{center}\small
+\begin{tabular}{rrrrrr}
+\toprule
+Problem & $J^*(x_0)$ & $\rho(A)$ & $C$ & Max $|u^*-u_{\rm lin}|$ & RMS difference\\
+\midrule
+01 & 3.72522924 & 0.657332 & 0.537527 & 2.293227 & 0.817723\\
+02 & 4.71846219 & 0.618992 & 0.415736 & 1.242863 & 0.416295\\
+03 & 3.37225506 & 0.652842 & 0.520119 & 2.087743 & 0.633852\\
+04 & 4.65679499 & 0.539144 & 0.331370 & 0.938207 & 0.294508\\
+05 & 4.11824087 & 0.509681 & 0.318295 & 1.356027 & 0.365053\\
+06 & 4.06256912 & 0.564640 & 0.392281 & 1.894710 & 0.637112\\
+07 & 3.15445506 & 0.553922 & 0.329982 & 0.491497 & 0.123534\\
+08 & 3.66919471 & 0.560665 & 0.392553 & 1.430271 & 0.371391\\
+09 & 4.11515623 & 0.585897 & 0.424192 & 1.840810 & 0.678950\\
+10 & 3.77544620 & 0.533149 & 0.344584 & 1.729762 & 0.530590\\
+\bottomrule\end{tabular}\end{center}
+\clearpage
+\section{Problem 01: \texttt{nlqr\_00}}
+The coefficient table uses 17 significant digits to preserve the generated floating-point values. Displayed equations, matrices, diagnostics, and trajectory samples are rounded for reading.
+\begin{center}\begin{tabular}{lr}\toprule Parameter & Value\\\midrule
+$p_1$ & 2.4554425309821815\\
+$p_2$ & 1.2697867137638703\\
+$\beta$ & 0.65614602859042925\\
+$r$ & 0.80991658131711752\\
+$p$ & 0.59398107176008175\\
+$k$ & 1.4302044618221774\\
+$\theta_0$ & 0.56398146546030792\\
+$\alpha$ & 1.2835972487871987\\
+$\kappa$ & 1.8154374871981342\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{Problem and exact solution}
+\[P=\operatorname{diag}(2.455442531,1.269786714),\quad \gamma=0.99,\quad \beta=0.6561460286,\quad r=0.8099165813\]
+\[g(x)=0.5939810718\cos(1.430204462x_1)\]
+\[\theta(x)=0.5639814655+1.283597249\tanh(1.815437487x_1x_2)\]
+\[D(x)=r+\gamma p_2g(x)^2,\quad M(x)=\operatorname{diag}\!\left(\gamma p_1,\frac{\gamma p_2r}{D(x)}\right)\]
+\[R(\theta)=\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix},\quad f(x)=M(x)^{-1/2}R(\theta(x))\sqrt{1-\beta}\,P^{1/2}x\]
+\[x_{t+1}=f(x_t)+\begin{pmatrix}0\\g(x_t)\end{pmatrix}u_t,\quad \ell(x,u)=\beta x^\top Px+ru^2,\quad u\in\mathbb{R}\]
+\[J(\pi;x)=\sum_{t=0}^{\infty}\gamma^t\ell(x_t,\pi(x_t)),\quad x_0=(1,-1)^\top\]
+\[V^*(x)=2.455442531x_1^2+1.269786714x_2^2,\quad u^*(x)=-\frac{\gamma p_2g(x)f_2(x)}{D(x)},\quad J^*=3.725229245\]
+\[\ell(x,u)+\gamma V^*(f(x)+(0,g(x)u)^\top)-V^*(x)=D(x)(u-u^*(x))^2\geq0\]
+\subsection*{Local linearization and numerical checks}
+\[A=\begin{pmatrix}0.4980749991&-0.2265492161\\0.5449946495&0.6196199927\end{pmatrix},\quad B=\begin{pmatrix}0\\0.5939810718\end{pmatrix}\]
+\[K_0=\begin{pmatrix}0.324660287&0.369115559\end{pmatrix}.\]
+\[Q=\begin{pmatrix}1.611128865&0\\0&0.8331655094\end{pmatrix},\quad R=\begin{pmatrix}0.8099165813\end{pmatrix}.\]
+\begin{center}\begin{tabular}{lr}\toprule Diagnostic & Value\\\midrule
+Local spectral radius $\rho(A)$ & 0.6573319845\\
+Open-loop $P$-contraction bound $C$ & 0.5375269073\\
+Grid maximum policy difference & 2.293227424\\
+Grid RMS policy difference & 0.8177233427\\
+Energy residual & 5.3291e-15\\
+Bellman residual & 3.5527e-15\\
+Completed-square residual & 6.2172e-15\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{First optimal steps}
+\begin{center}\begin{tabular}{rrrrr}\toprule $t$ & $x_1$ & $x_2$ & $u^*(x_t)$ & $V^*(x_t)$\\\midrule
+0 & 1.00000000 & -1.00000000 & 0.12414788 & 3.72522924\\
+1 & 0.21035237 & -0.96097587 & 0.39066196 & 1.28126452\\
+2 & 0.16910076 & -0.44367036 & 0.13746349 & 0.32016267\\
+3 & 0.16369308 & -0.15357338 & 0.01036055 & 0.09574227\\
+4 & 0.11592303 & -0.01155305 & -0.03288081 & 0.03316608\\
+5 & 0.06045646 & 0.03616102 & -0.03301002 & 0.01063500\\
+6 & 0.02175631 & 0.03593958 & -0.02032793 & 0.00280238\\
+\bottomrule\end{tabular}\end{center}
+\clearpage
+\begin{figure}[p]\centering
+\includegraphics[width=\textwidth]{figures/nlqr_00.pdf}
+\caption{Problem 01: exact feedback and optimal trajectory. The linear comparison uses $K_0$, not a best-linear-controller search.}
+\end{figure}\clearpage
+\section{Problem 02: \texttt{nlqr\_01}}
+The coefficient table uses 17 significant digits to preserve the generated floating-point values. Displayed equations, matrices, diagnostics, and trajectory samples are rounded for reading.
+\begin{center}\begin{tabular}{lr}\toprule Parameter & Value\\\midrule
+$p_1$ & 2.9026086356816521\\
+$p_2$ & 1.8158535541215322\\
+$\beta$ & 0.65041077502552225\\
+$r$ & 1.3144425659525414\\
+$p$ & 0.36007567259163931\\
+$k$ & 1.2837243571439552\\
+$\theta_0$ & 0.30539337236153541\\
+$\alpha$ & 1.3905431378799094\\
+$\kappa$ & 1.8121918303736375\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{Problem and exact solution}
+\[P=\operatorname{diag}(2.902608636,1.815853554),\quad \gamma=0.99,\quad \beta=0.650410775,\quad r=1.314442566\]
+\[g(x)=0.3600756726\cos(1.283724357x_1)\]
+\[\theta(x)=0.3053933724+1.390543138\tanh(1.81219183x_1x_2)\]
+\[D(x)=r+\gamma p_2g(x)^2,\quad M(x)=\operatorname{diag}\!\left(\gamma p_1,\frac{\gamma p_2r}{D(x)}\right)\]
+\[R(\theta)=\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix},\quad f(x)=M(x)^{-1/2}R(\theta(x))\sqrt{1-\beta}\,P^{1/2}x\]
+\[x_{t+1}=f(x_t)+\begin{pmatrix}0\\g(x_t)\end{pmatrix}u_t,\quad \ell(x,u)=\beta x^\top Px+ru^2,\quad u\in\mathbb{R}\]
+\[J(\pi;x)=\sum_{t=0}^{\infty}\gamma^t\ell(x_t,\pi(x_t)),\quad x_0=(1,-1)^\top\]
+\[V^*(x)=2.902608636x_1^2+1.815853554x_2^2,\quad u^*(x)=-\frac{\gamma p_2g(x)f_2(x)}{D(x)},\quad J^*=4.71846219\]
+\[\ell(x,u)+\gamma V^*(f(x)+(0,g(x)u)^\top)-V^*(x)=D(x)(u-u^*(x))^2\geq0\]
+\subsection*{Local linearization and numerical checks}
+\[A=\begin{pmatrix}0.5667431729&-0.1413173003\\0.2451040994&0.6149416055\end{pmatrix},\quad B=\begin{pmatrix}0\\0.3600756726\end{pmatrix}\]
+\[K_0=\begin{pmatrix}0.1025235406&0.2572212818\end{pmatrix}.\]
+\[Q=\begin{pmatrix}1.887887932&0\\0&1.181050717\end{pmatrix},\quad R=\begin{pmatrix}1.314442566\end{pmatrix}.\]
+\begin{center}\begin{tabular}{lr}\toprule Diagnostic & Value\\\midrule
+Local spectral radius $\rho(A)$ & 0.6189922506\\
+Open-loop $P$-contraction bound $C$ & 0.415736355\\
+Grid maximum policy difference & 1.242863049\\
+Grid RMS policy difference & 0.4162951903\\
+Energy residual & 7.1054e-15\\
+Bellman residual & 7.1054e-15\\
+Completed-square residual & 8.2157e-15\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{First optimal steps}
+\begin{center}\begin{tabular}{rrrrr}\toprule $t$ & $x_1$ & $x_2$ & $u^*(x_t)$ & $V^*(x_t)$\\\midrule
+0 & 1.00000000 & -1.00000000 & 0.13180660 & 4.71846219\\
+1 & -0.08416386 & -0.94527838 & 0.23587729 & 1.64311894\\
+2 & 0.17097294 & -0.48178995 & 0.12098558 & 0.50634707\\
+3 & 0.12355770 & -0.25171611 & 0.05605290 & 0.15936698\\
+4 & 0.09817554 & -0.11526993 & 0.02061327 & 0.05210414\\
+5 & 0.07092768 & -0.04219267 & 0.00376742 & 0.01783488\\
+6 & 0.04611196 & -0.00768208 & -0.00273355 & 0.00627901\\
+\bottomrule\end{tabular}\end{center}
+\clearpage
+\begin{figure}[p]\centering
+\includegraphics[width=\textwidth]{figures/nlqr_01.pdf}
+\caption{Problem 02: exact feedback and optimal trajectory. The linear comparison uses $K_0$, not a best-linear-controller search.}
+\end{figure}\clearpage
+\section{Problem 03: \texttt{nlqr\_02}}
+The coefficient table uses 17 significant digits to preserve the generated floating-point values. Displayed equations, matrices, diagnostics, and trajectory samples are rounded for reading.
+\begin{center}\begin{tabular}{lr}\toprule Parameter & Value\\\midrule
+$p_1$ & 1.9495678358060773\\
+$p_2$ & 1.4226872211976584\\
+$\beta$ & 0.65424795067181951\\
+$r$ & 0.87456996589973834\\
+$p$ & 0.55118732440808915\\
+$k$ & 1.2177516092594001\\
+$\theta_0$ & 0.56923106688875236\\
+$\alpha$ & 1.0069420434095067\\
+$\kappa$ & 2.4958149036838164\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{Problem and exact solution}
+\[P=\operatorname{diag}(1.949567836,1.422687221),\quad \gamma=0.99,\quad \beta=0.6542479507,\quad r=0.8745699659\]
+\[g(x)=0.5511873244\cos(1.217751609x_1)\]
+\[\theta(x)=0.5692310669+1.006942043\tanh(2.495814904x_1x_2)\]
+\[D(x)=r+\gamma p_2g(x)^2,\quad M(x)=\operatorname{diag}\!\left(\gamma p_1,\frac{\gamma p_2r}{D(x)}\right)\]
+\[R(\theta)=\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix},\quad f(x)=M(x)^{-1/2}R(\theta(x))\sqrt{1-\beta}\,P^{1/2}x\]
+\[x_{t+1}=f(x_t)+\begin{pmatrix}0\\g(x_t)\end{pmatrix}u_t,\quad \ell(x,u)=\beta x^\top Px+ru^2,\quad u\in\mathbb{R}\]
+\[J(\pi;x)=\sum_{t=0}^{\infty}\gamma^t\ell(x_t,\pi(x_t)),\quad x_0=(1,-1)^\top\]
+\[V^*(x)=1.949567836x_1^2+1.422687221x_2^2,\quad u^*(x)=-\frac{\gamma p_2g(x)f_2(x)}{D(x)},\quad J^*=3.372255057\]
+\[\ell(x,u)+\gamma V^*(f(x)+(0,g(x)u)^\top)-V^*(x)=D(x)(u-u^*(x))^2\geq0\]
+\subsection*{Local linearization and numerical checks}
+\[A=\begin{pmatrix}0.4977825439&-0.2720987953\\0.4550323227&0.6074721478\end{pmatrix},\quad B=\begin{pmatrix}0\\0.5511873244\end{pmatrix}\]
+\[K_0=\begin{pmatrix}0.2712177568&0.3620780878\end{pmatrix}.\]
+\[Q=\begin{pmatrix}1.275500761&0\\0&0.9307901989\end{pmatrix},\quad R=\begin{pmatrix}0.8745699659\end{pmatrix}.\]
+\begin{center}\begin{tabular}{lr}\toprule Diagnostic & Value\\\midrule
+Local spectral radius $\rho(A)$ & 0.6528420773\\
+Open-loop $P$-contraction bound $C$ & 0.5201193173\\
+Grid maximum policy difference & 2.087743327\\
+Grid RMS policy difference & 0.6338520499\\
+Energy residual & 4.4409e-15\\
+Bellman residual & 3.5527e-15\\
+Completed-square residual & 7.1054e-15\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{First optimal steps}
+\begin{center}\begin{tabular}{rrrrr}\toprule $t$ & $x_1$ & $x_2$ & $u^*(x_t)$ & $V^*(x_t)$\\\midrule
+0 & 1.00000000 & -1.00000000 & 0.24560253 & 3.37225506\\
+1 & 0.33086054 & -0.80022735 & 0.32686917 & 1.12445405\\
+2 & 0.18998214 & -0.40028749 & 0.12202356 & 0.29832345\\
+3 & 0.17927474 & -0.14122840 & 0.00925953 & 0.09103416\\
+4 & 0.12722281 & -0.01068494 & -0.03019717 & 0.03171744\\
+5 & 0.06635919 & 0.03443102 & -0.03051259 & 0.01027159\\
+6 & 0.02345798 & 0.03448651 & -0.01884780 & 0.00276483\\
+\bottomrule\end{tabular}\end{center}
+\clearpage
+\begin{figure}[p]\centering
+\includegraphics[width=\textwidth]{figures/nlqr_02.pdf}
+\caption{Problem 03: exact feedback and optimal trajectory. The linear comparison uses $K_0$, not a best-linear-controller search.}
+\end{figure}\clearpage
+\section{Problem 04: \texttt{nlqr\_03}}
+The coefficient table uses 17 significant digits to preserve the generated floating-point values. Displayed equations, matrices, diagnostics, and trajectory samples are rounded for reading.
+\begin{center}\begin{tabular}{lr}\toprule Parameter & Value\\\midrule
+$p_1$ & 2.9712530081643451\\
+$p_2$ & 1.6855419844806947\\
+$\beta$ & 0.74756889144017247\\
+$r$ & 1.213068038342564\\
+$p$ & 0.46667642719373115\\
+$k$ & 0.80807720401792893\\
+$\theta_0$ & 0.63289300411644911\\
+$\alpha$ & 1.1202834579805807\\
+$\kappa$ & 1.4653628133384335\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{Problem and exact solution}
+\[P=\operatorname{diag}(2.971253008,1.685541984),\quad \gamma=0.99,\quad \beta=0.7475688914,\quad r=1.213068038\]
+\[g(x)=0.4666764272\cos(0.808077204x_1)\]
+\[\theta(x)=0.6328930041+1.120283458\tanh(1.465362813x_1x_2)\]
+\[D(x)=r+\gamma p_2g(x)^2,\quad M(x)=\operatorname{diag}\!\left(\gamma p_1,\frac{\gamma p_2r}{D(x)}\right)\]
+\[R(\theta)=\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix},\quad f(x)=M(x)^{-1/2}R(\theta(x))\sqrt{1-\beta}\,P^{1/2}x\]
+\[x_{t+1}=f(x_t)+\begin{pmatrix}0\\g(x_t)\end{pmatrix}u_t,\quad \ell(x,u)=\beta x^\top Px+ru^2,\quad u\in\mathbb{R}\]
+\[J(\pi;x)=\sum_{t=0}^{\infty}\gamma^t\ell(x_t,\pi(x_t)),\quad x_0=(1,-1)^\top\]
+\[V^*(x)=2.971253008x_1^2+1.685541984x_2^2,\quad u^*(x)=-\frac{\gamma p_2g(x)f_2(x)}{D(x)},\quad J^*=4.656794993\]
+\[\ell(x,u)+\gamma V^*(f(x)+(0,g(x)u)^\top)-V^*(x)=D(x)(u-u^*(x))^2\geq0\]
+\subsection*{Local linearization and numerical checks}
+\[A=\begin{pmatrix}0.4071562702&-0.2249540481\\0.4520602951&0.4641556262\end{pmatrix},\quad B=\begin{pmatrix}0\\0.4666764272\end{pmatrix}\]
+\[K_0=\begin{pmatrix}0.2233041808&0.2292789103\end{pmatrix}.\]
+\[Q=\begin{pmatrix}2.221216318&0\\0&1.260058753\end{pmatrix},\quad R=\begin{pmatrix}1.213068038\end{pmatrix}.\]
+\begin{center}\begin{tabular}{lr}\toprule Diagnostic & Value\\\midrule
+Local spectral radius $\rho(A)$ & 0.5391443841\\
+Open-loop $P$-contraction bound $C$ & 0.3313695999\\
+Grid maximum policy difference & 0.9382073768\\
+Grid RMS policy difference & 0.2945078571\\
+Energy residual & 4.4409e-15\\
+Bellman residual & 7.1054e-15\\
+Completed-square residual & 5.9154e-15\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{First optimal steps}
+\begin{center}\begin{tabular}{rrrrr}\toprule $t$ & $x_1$ & $x_2$ & $u^*(x_t)$ & $V^*(x_t)$\\\midrule
+0 & 1.00000000 & -1.00000000 & 0.29659279 & 4.65679499\\
+1 & 0.33115945 & -0.66872310 & 0.14381965 & 1.07960568\\
+2 & 0.23131052 & -0.23230156 & 0.01107696 & 0.24993419\\
+3 & 0.14568047 & -0.01756088 & -0.02815471 & 0.06357810\\
+4 & 0.06342466 & 0.04416334 & -0.02431848 & 0.01523991\\
+5 & 0.01573948 & 0.03793163 & -0.01220929 & 0.00316124\\
+6 & -0.00214045 & 0.01902042 & -0.00388326 & 0.00062340\\
+\bottomrule\end{tabular}\end{center}
+\clearpage
+\begin{figure}[p]\centering
+\includegraphics[width=\textwidth]{figures/nlqr_03.pdf}
+\caption{Problem 04: exact feedback and optimal trajectory. The linear comparison uses $K_0$, not a best-linear-controller search.}
+\end{figure}\clearpage
+\section{Problem 05: \texttt{nlqr\_04}}
+The coefficient table uses 17 significant digits to preserve the generated floating-point values. Displayed equations, matrices, diagnostics, and trajectory samples are rounded for reading.
+\begin{center}\begin{tabular}{lr}\toprule Parameter & Value\\\midrule
+$p_1$ & 2.2287530382476834\\
+$p_2$ & 1.8894878343490003\\
+$\beta$ & 0.79010652739343756\\
+$r$ & 1.0146771180254421\\
+$p$ & 0.52145894921892832\\
+$k$ & 0.95749551286075363\\
+$\theta_0$ & 0.55658001811981817\\
+$\alpha$ & 0.97032898040570659\\
+$\kappa$ & 1.587428500792242\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{Problem and exact solution}
+\[P=\operatorname{diag}(2.228753038,1.889487834),\quad \gamma=0.99,\quad \beta=0.7901065274,\quad r=1.014677118\]
+\[g(x)=0.5214589492\cos(0.9574955129x_1)\]
+\[\theta(x)=0.5565800181+0.9703289804\tanh(1.587428501x_1x_2)\]
+\[D(x)=r+\gamma p_2g(x)^2,\quad M(x)=\operatorname{diag}\!\left(\gamma p_1,\frac{\gamma p_2r}{D(x)}\right)\]
+\[R(\theta)=\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix},\quad f(x)=M(x)^{-1/2}R(\theta(x))\sqrt{1-\beta}\,P^{1/2}x\]
+\[x_{t+1}=f(x_t)+\begin{pmatrix}0\\g(x_t)\end{pmatrix}u_t,\quad \ell(x,u)=\beta x^\top Px+ru^2,\quad u\in\mathbb{R}\]
+\[J(\pi;x)=\sum_{t=0}^{\infty}\gamma^t\ell(x_t,\pi(x_t)),\quad x_0=(1,-1)^\top\]
+\[V^*(x)=2.228753038x_1^2+1.889487834x_2^2,\quad u^*(x)=-\frac{\gamma p_2g(x)f_2(x)}{D(x)},\quad J^*=4.118240873\]
+\[\ell(x,u)+\gamma V^*(f(x)+(0,g(x)u)^\top)-V^*(x)=D(x)(u-u^*(x))^2\geq0\]
+\subsection*{Local linearization and numerical checks}
+\[A=\begin{pmatrix}0.3909522605&-0.2239709209\\0.3236996427&0.4790231086\end{pmatrix},\quad B=\begin{pmatrix}0\\0.5214589492\end{pmatrix}\]
+\[K_0=\begin{pmatrix}0.2072756572&0.3067344431\end{pmatrix}.\]
+\[Q=\begin{pmatrix}1.760952323&0\\0&1.492896671\end{pmatrix},\quad R=\begin{pmatrix}1.014677118\end{pmatrix}.\]
+\begin{center}\begin{tabular}{lr}\toprule Diagnostic & Value\\\midrule
+Local spectral radius $\rho(A)$ & 0.5096807571\\
+Open-loop $P$-contraction bound $C$ & 0.3182945559\\
+Grid maximum policy difference & 1.356026513\\
+Grid RMS policy difference & 0.3650528908\\
+Energy residual & 2.6645e-15\\
+Bellman residual & 3.5527e-15\\
+Completed-square residual & 6.3231e-15\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{First optimal steps}
+\begin{center}\begin{tabular}{rrrrr}\toprule $t$ & $x_1$ & $x_2$ & $u^*(x_t)$ & $V^*(x_t)$\\\midrule
+0 & 1.00000000 & -1.00000000 & 0.30720724 & 4.11824087\\
+1 & 0.29498085 & -0.55521586 & 0.15154463 & 0.77639436\\
+2 & 0.20112794 & -0.16414477 & 0.01347280 & 0.14106794\\
+3 & 0.11473006 & -0.01427874 & -0.01921987 & 0.02972228\\
+4 & 0.04810930 & 0.02011429 & -0.01614836 & 0.00592292\\
+5 & 0.01427517 & 0.01681581 & -0.00811695 & 0.00098847\\
+6 & 0.00181114 & 0.00844426 & -0.00296552 & 0.00014204\\
+\bottomrule\end{tabular}\end{center}
+\clearpage
+\begin{figure}[p]\centering
+\includegraphics[width=\textwidth]{figures/nlqr_04.pdf}
+\caption{Problem 05: exact feedback and optimal trajectory. The linear comparison uses $K_0$, not a best-linear-controller search.}
+\end{figure}\clearpage
+\section{Problem 06: \texttt{nlqr\_05}}
+The coefficient table uses 17 significant digits to preserve the generated floating-point values. Displayed equations, matrices, diagnostics, and trajectory samples are rounded for reading.
+\begin{center}\begin{tabular}{lr}\toprule Parameter & Value\\\midrule
+$p_1$ & 2.8354115280071888\\
+$p_2$ & 1.2271575935333798\\
+$\beta$ & 0.74347807170290636\\
+$r$ & 0.85040920614943094\\
+$p$ & 0.59979324429601932\\
+$k$ & 1.3296786459909467\\
+$\theta_0$ & 0.34362166579577136\\
+$\alpha$ & 1.401187384648563\\
+$\kappa$ & 1.0878520522077915\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{Problem and exact solution}
+\[P=\operatorname{diag}(2.835411528,1.227157594),\quad \gamma=0.99,\quad \beta=0.7434780717,\quad r=0.8504092061\]
+\[g(x)=0.5997932443\cos(1.329678646x_1)\]
+\[\theta(x)=0.3436216658+1.401187385\tanh(1.087852052x_1x_2)\]
+\[D(x)=r+\gamma p_2g(x)^2,\quad M(x)=\operatorname{diag}\!\left(\gamma p_1,\frac{\gamma p_2r}{D(x)}\right)\]
+\[R(\theta)=\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix},\quad f(x)=M(x)^{-1/2}R(\theta(x))\sqrt{1-\beta}\,P^{1/2}x\]
+\[x_{t+1}=f(x_t)+\begin{pmatrix}0\\g(x_t)\end{pmatrix}u_t,\quad \ell(x,u)=\beta x^\top Px+ru^2,\quad u\in\mathbb{R}\]
+\[J(\pi;x)=\sum_{t=0}^{\infty}\gamma^t\ell(x_t,\pi(x_t)),\quad x_0=(1,-1)^\top\]
+\[V^*(x)=2.835411528x_1^2+1.227157594x_2^2,\quad u^*(x)=-\frac{\gamma p_2g(x)f_2(x)}{D(x)},\quad J^*=4.062569122\]
+\[\ell(x,u)+\gamma V^*(f(x)+(0,g(x)u)^\top)-V^*(x)=D(x)(u-u^*(x))^2\geq0\]
+\subsection*{Local linearization and numerical checks}
+\[A=\begin{pmatrix}0.4792738698&-0.1128201833\\0.3207425709&0.5897090531\end{pmatrix},\quad B=\begin{pmatrix}0\\0.5997932443\end{pmatrix}\]
+\[K_0=\begin{pmatrix}0.1815338715&0.3337635138\end{pmatrix}.\]
+\[Q=\begin{pmatrix}2.108066295&0\\0&0.9123647613\end{pmatrix},\quad R=\begin{pmatrix}0.8504092061\end{pmatrix}.\]
+\begin{center}\begin{tabular}{lr}\toprule Diagnostic & Value\\\midrule
+Local spectral radius $\rho(A)$ & 0.5646400407\\
+Open-loop $P$-contraction bound $C$ & 0.3922811031\\
+Grid maximum policy difference & 1.894710022\\
+Grid RMS policy difference & 0.6371116199\\
+Energy residual & 4.4409e-15\\
+Bellman residual & 7.1054e-15\\
+Completed-square residual & 7.1054e-15\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{First optimal steps}
+\begin{center}\begin{tabular}{rrrrr}\toprule $t$ & $x_1$ & $x_2$ & $u^*(x_t)$ & $V^*(x_t)$\\\midrule
+0 & 1.00000000 & -1.00000000 & 0.18240352 & 4.06256912\\
+1 & 0.13121601 & -0.89147944 & 0.29692567 & 1.02408491\\
+2 & 0.11528203 & -0.35187038 & 0.10173747 & 0.18962024\\
+3 & 0.08913827 & -0.12014183 & 0.02477077 & 0.04024200\\
+4 & 0.05589977 & -0.02911307 & -0.00035120 & 0.00990015\\
+5 & 0.03007676 & 0.00041101 & -0.00559446 & 0.00256515\\
+6 & 0.01436854 & 0.00653426 & -0.00478963 & 0.00063778\\
+\bottomrule\end{tabular}\end{center}
+\clearpage
+\begin{figure}[p]\centering
+\includegraphics[width=\textwidth]{figures/nlqr_05.pdf}
+\caption{Problem 06: exact feedback and optimal trajectory. The linear comparison uses $K_0$, not a best-linear-controller search.}
+\end{figure}\clearpage
+\section{Problem 07: \texttt{nlqr\_06}}
+The coefficient table uses 17 significant digits to preserve the generated floating-point values. Displayed equations, matrices, diagnostics, and trajectory samples are rounded for reading.
+\begin{center}\begin{tabular}{lr}\toprule Parameter & Value\\\midrule
+$p_1$ & 2.0041755908184906\\
+$p_2$ & 1.1502794668948391\\
+$\beta$ & 0.71755090499739305\\
+$r$ & 1.2777945621723765\\
+$p$ & 0.41919266269812422\\
+$k$ & 0.74161704085152769\\
+$\theta_0$ & 0.44273110389291698\\
+$\alpha$ & 0.85881043560740422\\
+$\kappa$ & 1.1361295684286827\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{Problem and exact solution}
+\[P=\operatorname{diag}(2.004175591,1.150279467),\quad \gamma=0.99,\quad \beta=0.717550905,\quad r=1.277794562\]
+\[g(x)=0.4191926627\cos(0.7416170409x_1)\]
+\[\theta(x)=0.4427311039+0.8588104356\tanh(1.136129568x_1x_2)\]
+\[D(x)=r+\gamma p_2g(x)^2,\quad M(x)=\operatorname{diag}\!\left(\gamma p_1,\frac{\gamma p_2r}{D(x)}\right)\]
+\[R(\theta)=\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix},\quad f(x)=M(x)^{-1/2}R(\theta(x))\sqrt{1-\beta}\,P^{1/2}x\]
+\[x_{t+1}=f(x_t)+\begin{pmatrix}0\\g(x_t)\end{pmatrix}u_t,\quad \ell(x,u)=\beta x^\top Px+ru^2,\quad u\in\mathbb{R}\]
+\[J(\pi;x)=\sum_{t=0}^{\infty}\gamma^t\ell(x_t,\pi(x_t)),\quad x_0=(1,-1)^\top\]
+\[V^*(x)=2.004175591x_1^2+1.150279467x_2^2,\quad u^*(x)=-\frac{\gamma p_2g(x)f_2(x)}{D(x)},\quad J^*=3.154455058\]
+\[\ell(x,u)+\gamma V^*(f(x)+(0,g(x)u)^\top)-V^*(x)=D(x)(u-u^*(x))^2\geq0\]
+\subsection*{Local linearization and numerical checks}
+\[A=\begin{pmatrix}0.4826379992&-0.1733583337\\0.3248400785&0.5190557347\end{pmatrix},\quad B=\begin{pmatrix}0\\0.4191926627\end{pmatrix}\]
+\[K_0=\begin{pmatrix}0.1049242424&0.1676564357\end{pmatrix}.\]
+\[Q=\begin{pmatrix}1.438098009&0\\0&0.8253840725\end{pmatrix},\quad R=\begin{pmatrix}1.277794562\end{pmatrix}.\]
+\begin{center}\begin{tabular}{lr}\toprule Diagnostic & Value\\\midrule
+Local spectral radius $\rho(A)$ & 0.553922157\\
+Open-loop $P$-contraction bound $C$ & 0.3299817766\\
+Grid maximum policy difference & 0.4914968836\\
+Grid RMS policy difference & 0.1235338907\\
+Energy residual & 3.5527e-15\\
+Bellman residual & 7.1054e-15\\
+Completed-square residual & 5.7176e-15\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{First optimal steps}
+\begin{center}\begin{tabular}{rrrrr}\toprule $t$ & $x_1$ & $x_2$ & $u^*(x_t)$ & $V^*(x_t)$\\\midrule
+0 & 1.00000000 & -1.00000000 & 0.18379579 & 3.15445506\\
+1 & 0.41449003 & -0.66719784 & 0.09921343 & 0.85637165\\
+2 & 0.26647821 & -0.27863080 & 0.02414814 & 0.23161987\\
+3 & 0.17350007 & -0.06592179 & -0.00661706 & 0.06532899\\
+4 & 0.09533395 & 0.01785990 & -0.01300168 & 0.01858199\\
+5 & 0.04286847 & 0.03488950 & -0.01035265 & 0.00508329\\
+6 & 0.01460862 & 0.02772553 & -0.00618126 & 0.00131194\\
+\bottomrule\end{tabular}\end{center}
+\clearpage
+\begin{figure}[p]\centering
+\includegraphics[width=\textwidth]{figures/nlqr_06.pdf}
+\caption{Problem 07: exact feedback and optimal trajectory. The linear comparison uses $K_0$, not a best-linear-controller search.}
+\end{figure}\clearpage
+\section{Problem 08: \texttt{nlqr\_07}}
+The coefficient table uses 17 significant digits to preserve the generated floating-point values. Displayed equations, matrices, diagnostics, and trajectory samples are rounded for reading.
+\begin{center}\begin{tabular}{lr}\toprule Parameter & Value\\\midrule
+$p_1$ & 2.3704985789802757\\
+$p_2$ & 1.2986961328189226\\
+$\beta$ & 0.75079923169345397\\
+$r$ & 0.91970926638092798\\
+$p$ & 0.63263393315194938\\
+$k$ & 0.99208813459586276\\
+$\theta_0$ & 0.26329716774213774\\
+$\alpha$ & 1.2032865212317674\\
+$\kappa$ & 2.3907318296018012\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{Problem and exact solution}
+\[P=\operatorname{diag}(2.370498579,1.298696133),\quad \gamma=0.99,\quad \beta=0.7507992317,\quad r=0.9197092664\]
+\[g(x)=0.6326339332\cos(0.9920881346x_1)\]
+\[\theta(x)=0.2632971677+1.203286521\tanh(2.39073183x_1x_2)\]
+\[D(x)=r+\gamma p_2g(x)^2,\quad M(x)=\operatorname{diag}\!\left(\gamma p_1,\frac{\gamma p_2r}{D(x)}\right)\]
+\[R(\theta)=\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix},\quad f(x)=M(x)^{-1/2}R(\theta(x))\sqrt{1-\beta}\,P^{1/2}x\]
+\[x_{t+1}=f(x_t)+\begin{pmatrix}0\\g(x_t)\end{pmatrix}u_t,\quad \ell(x,u)=\beta x^\top Px+ru^2,\quad u\in\mathbb{R}\]
+\[J(\pi;x)=\sum_{t=0}^{\infty}\gamma^t\ell(x_t,\pi(x_t)),\quad x_0=(1,-1)^\top\]
+\[V^*(x)=2.370498579x_1^2+1.298696133x_2^2,\quad u^*(x)=-\frac{\gamma p_2g(x)f_2(x)}{D(x)},\quad J^*=3.669194712\]
+\[\ell(x,u)+\gamma V^*(f(x)+(0,g(x)u)^\top)-V^*(x)=D(x)(u-u^*(x))^2\geq0\]
+\subsection*{Local linearization and numerical checks}
+\[A=\begin{pmatrix}0.4844244469&-0.09665128134\\0.2203088427&0.604948234\end{pmatrix},\quad B=\begin{pmatrix}0\\0.6326339332\end{pmatrix}\]
+\[K_0=\begin{pmatrix}0.1249373441&0.3430666909\end{pmatrix}.\]
+\[Q=\begin{pmatrix}1.779768512&0\\0&0.9750600587\end{pmatrix},\quad R=\begin{pmatrix}0.9197092664\end{pmatrix}.\]
+\begin{center}\begin{tabular}{lr}\toprule Diagnostic & Value\\\midrule
+Local spectral radius $\rho(A)$ & 0.5606646463\\
+Open-loop $P$-contraction bound $C$ & 0.3925531844\\
+Grid maximum policy difference & 1.430270843\\
+Grid RMS policy difference & 0.371390726\\
+Energy residual & 2.6645e-15\\
+Bellman residual & 3.5527e-15\\
+Completed-square residual & 7.9936e-15\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{First optimal steps}
+\begin{center}\begin{tabular}{rrrrr}\toprule $t$ & $x_1$ & $x_2$ & $u^*(x_t)$ & $V^*(x_t)$\\\midrule
+0 & 1.00000000 & -1.00000000 & 0.37751177 & 3.66919471\\
+1 & 0.00850906 & -0.78044773 & 0.26808166 & 0.79120571\\
+2 & 0.07421475 & -0.30313627 & 0.09838809 & 0.13239557\\
+3 & 0.05871704 & -0.11155167 & 0.03160086 & 0.02433343\\
+4 & 0.03860951 & -0.03579245 & 0.00753612 & 0.00519745\\
+5 & 0.02213163 & -0.00852750 & 0.00016641 & 0.00125553\\
+6 & 0.01154520 & -0.00018821 & -0.00137777 & 0.00031601\\
+\bottomrule\end{tabular}\end{center}
+\clearpage
+\begin{figure}[p]\centering
+\includegraphics[width=\textwidth]{figures/nlqr_07.pdf}
+\caption{Problem 08: exact feedback and optimal trajectory. The linear comparison uses $K_0$, not a best-linear-controller search.}
+\end{figure}\clearpage
+\section{Problem 09: \texttt{nlqr\_08}}
+The coefficient table uses 17 significant digits to preserve the generated floating-point values. Displayed equations, matrices, diagnostics, and trajectory samples are rounded for reading.
+\begin{center}\begin{tabular}{lr}\toprule Parameter & Value\\\midrule
+$p_1$ & 2.160565732073676\\
+$p_2$ & 1.9545904936907372\\
+$\beta$ & 0.72498437205314703\\
+$r$ & 1.0551371749094454\\
+$p$ & 0.53606403560461335\\
+$k$ & 1.4960772041882593\\
+$\theta_0$ & 0.76936620496265928\\
+$\alpha$ & 1.0680361114472769\\
+$\kappa$ & 2.1365932679624371\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{Problem and exact solution}
+\[P=\operatorname{diag}(2.160565732,1.954590494),\quad \gamma=0.99,\quad \beta=0.7249843721,\quad r=1.055137175\]
+\[g(x)=0.5360640356\cos(1.496077204x_1)\]
+\[\theta(x)=0.769366205+1.068036111\tanh(2.136593268x_1x_2)\]
+\[D(x)=r+\gamma p_2g(x)^2,\quad M(x)=\operatorname{diag}\!\left(\gamma p_1,\frac{\gamma p_2r}{D(x)}\right)\]
+\[R(\theta)=\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix},\quad f(x)=M(x)^{-1/2}R(\theta(x))\sqrt{1-\beta}\,P^{1/2}x\]
+\[x_{t+1}=f(x_t)+\begin{pmatrix}0\\g(x_t)\end{pmatrix}u_t,\quad \ell(x,u)=\beta x^\top Px+ru^2,\quad u\in\mathbb{R}\]
+\[J(\pi;x)=\sum_{t=0}^{\infty}\gamma^t\ell(x_t,\pi(x_t)),\quad x_0=(1,-1)^\top\]
+\[V^*(x)=2.160565732x_1^2+1.954590494x_2^2,\quad u^*(x)=-\frac{\gamma p_2g(x)f_2(x)}{D(x)},\quad J^*=4.115156226\]
+\[\ell(x,u)+\gamma V^*(f(x)+(0,g(x)u)^\top)-V^*(x)=D(x)(u-u^*(x))^2\geq0\]
+\subsection*{Local linearization and numerical checks}
+\[A=\begin{pmatrix}0.3786153636&-0.3487504795\\0.4763726926&0.4678628655\end{pmatrix},\quad B=\begin{pmatrix}0\\0.5360640356\end{pmatrix}\]
+\[K_0=\begin{pmatrix}0.3066937285&0.3012150126\end{pmatrix}.\]
+\[Q=\begin{pmatrix}1.566376391&0\\0&1.417047562\end{pmatrix},\quad R=\begin{pmatrix}1.055137175\end{pmatrix}.\]
+\begin{center}\begin{tabular}{lr}\toprule Diagnostic & Value\\\midrule
+Local spectral radius $\rho(A)$ & 0.5858969824\\
+Open-loop $P$-contraction bound $C$ & 0.4241923829\\
+Grid maximum policy difference & 1.840810454\\
+Grid RMS policy difference & 0.6789499492\\
+Energy residual & 3.5527e-15\\
+Bellman residual & 3.5527e-15\\
+Completed-square residual & 6.2172e-15\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{First optimal steps}
+\begin{center}\begin{tabular}{rrrrr}\toprule $t$ & $x_1$ & $x_2$ & $u^*(x_t)$ & $V^*(x_t)$\\\midrule
+0 & 1.00000000 & -1.00000000 & 0.04803546 & 4.11515623\\
+1 & 0.37468301 & -0.65453915 & 0.19945488 & 1.14070469\\
+2 & 0.27409990 & -0.23954267 & 0.01080825 & 0.27448069\\
+3 & 0.18735947 & -0.01198793 & -0.05213226 & 0.07612447\\
+4 & 0.07544696 & 0.05518200 & -0.03966648 & 0.01825030\\
+5 & 0.00886861 & 0.04060667 & -0.01494300 & 0.00339286\\
+6 & -0.01081849 & 0.01520118 & -0.00126370 & 0.00070453\\
+\bottomrule\end{tabular}\end{center}
+\clearpage
+\begin{figure}[p]\centering
+\includegraphics[width=\textwidth]{figures/nlqr_08.pdf}
+\caption{Problem 09: exact feedback and optimal trajectory. The linear comparison uses $K_0$, not a best-linear-controller search.}
+\end{figure}\clearpage
+\section{Problem 10: \texttt{nlqr\_09}}
+The coefficient table uses 17 significant digits to preserve the generated floating-point values. Displayed equations, matrices, diagnostics, and trajectory samples are rounded for reading.
+\begin{center}\begin{tabular}{lr}\toprule Parameter & Value\\\midrule
+$p_1$ & 2.2461340432314287\\
+$p_2$ & 1.5293121601967705\\
+$\beta$ & 0.76786785510707112\\
+$r$ & 1.0487935096134025\\
+$p$ & 0.57034507153661884\\
+$k$ & 1.2689143023917997\\
+$\theta_0$ & 0.75923581196802714\\
+$\alpha$ & 0.79194610662472409\\
+$\kappa$ & 2.093522675614464\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{Problem and exact solution}
+\[P=\operatorname{diag}(2.246134043,1.52931216),\quad \gamma=0.99,\quad \beta=0.7678678551,\quad r=1.04879351\]
+\[g(x)=0.5703450715\cos(1.268914302x_1)\]
+\[\theta(x)=0.759235812+0.7919461066\tanh(2.093522676x_1x_2)\]
+\[D(x)=r+\gamma p_2g(x)^2,\quad M(x)=\operatorname{diag}\!\left(\gamma p_1,\frac{\gamma p_2r}{D(x)}\right)\]
+\[R(\theta)=\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix},\quad f(x)=M(x)^{-1/2}R(\theta(x))\sqrt{1-\beta}\,P^{1/2}x\]
+\[x_{t+1}=f(x_t)+\begin{pmatrix}0\\g(x_t)\end{pmatrix}u_t,\quad \ell(x,u)=\beta x^\top Px+ru^2,\quad u\in\mathbb{R}\]
+\[J(\pi;x)=\sum_{t=0}^{\infty}\gamma^t\ell(x_t,\pi(x_t)),\quad x_0=(1,-1)^\top\]
+\[V^*(x)=2.246134043x_1^2+1.52931216x_2^2,\quad u^*(x)=-\frac{\gamma p_2g(x)f_2(x)}{D(x)},\quad J^*=3.775446203\]
+\[\ell(x,u)+\gamma V^*(f(x)+(0,g(x)u)^\top)-V^*(x)=D(x)(u-u^*(x))^2\geq0\]
+\subsection*{Local linearization and numerical checks}
+\[A=\begin{pmatrix}0.351240837&-0.2750429599\\0.4897086989&0.4257971602\end{pmatrix},\quad B=\begin{pmatrix}0\\0.5703450715\end{pmatrix}\]
+\[K_0=\begin{pmatrix}0.2743603465&0.2385537702\end{pmatrix}.\]
+\[Q=\begin{pmatrix}1.72473413&0\\0&1.174309648\end{pmatrix},\quad R=\begin{pmatrix}1.04879351\end{pmatrix}.\]
+\begin{center}\begin{tabular}{lr}\toprule Diagnostic & Value\\\midrule
+Local spectral radius $\rho(A)$ & 0.5331493983\\
+Open-loop $P$-contraction bound $C$ & 0.3445843935\\
+Grid maximum policy difference & 1.729762433\\
+Grid RMS policy difference & 0.5305898748\\
+Energy residual & 2.6645e-15\\
+Bellman residual & 7.1054e-15\\
+Completed-square residual & 5.3291e-15\\
+\bottomrule\end{tabular}\end{center}
+\subsection*{First optimal steps}
+\begin{center}\begin{tabular}{rrrrr}\toprule $t$ & $x_1$ & $x_2$ & $u^*(x_t)$ & $V^*(x_t)$\\\midrule
+0 & 1.00000000 & -1.00000000 & 0.11741310 & 3.77544620\\
+1 & 0.48060883 & -0.47964158 & 0.06038658 & 0.87065043\\
+2 & 0.28934053 & -0.08947236 & -0.05102604 & 0.20028433\\
+3 & 0.12914356 & 0.06639969 & -0.05111037 & 0.04420377\\
+4 & 0.02620951 & 0.06291983 & -0.02217395 & 0.00759736\\
+5 & -0.00817352 & 0.02694662 & -0.00418866 & 0.00126052\\
+6 & -0.01028050 & 0.00508768 & 0.00160642 & 0.00027698\\
+\bottomrule\end{tabular}\end{center}
+\clearpage
+\begin{figure}[p]\centering
+\includegraphics[width=\textwidth]{figures/nlqr_09.pdf}
+\caption{Problem 10: exact feedback and optimal trajectory. The linear comparison uses $K_0$, not a best-linear-controller search.}
+\end{figure}\clearpage
+\section*{Reproduction}
+The coefficients originate from \texttt{utils/envs.py}:
+\begin{verbatim}
+from utils.envs import generate_parameters, EnergyNLQRProblem, validate
+parameters = generate_parameters(10, seed=0, gamma=.99, profile="moderate")
+problems = [EnergyNLQRProblem(gamma=.99, **p) for p in parameters]
+checks = [validate(problem, seed=0) for problem in problems]
+\end{verbatim}
+To rebuild this PDF from this directory:
+\begin{verbatim}
+latexmk -pdf -interaction=nonstopmode -halt-on-error nonlinear-problems.tex
+\end{verbatim}
+The source and figures are relative-path portable. No training results or
+algorithm comparisons are required to reproduce these exact solutions.
+\end{document}

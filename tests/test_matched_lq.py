@@ -24,10 +24,11 @@ def test_bounded_physics_and_certified_mean_controller():
         env.evaluate(problem.optimal_policy, horizon=10)
 
 
-def test_td_not_silently_applied_to_nlqr(tmp_path):
-    with pytest.raises(ValueError, match='bounded scalar'):
-        run_suite(tmp_path/'no_run', algorithms=['tdmpc2_lq'])
-    assert not (tmp_path/'no_run').exists()
+def test_td_vector_variant_accepts_nlqr():
+    from algos.families import get_algorithm
+    algo = get_algorithm('td-mpc2-lg')
+    algo.validate_problem('nlqr_energy')
+    assert algo.configuration('suite', 4096, 4)['total_steps'] == 4096
 
 
 def test_published_results_keep_linear_identity_and_bounds(tmp_path):
@@ -50,7 +51,7 @@ def test_published_results_keep_linear_identity_and_bounds(tmp_path):
 
 def test_td_adapter_preserves_steps_seeds_and_rewards():
     pytest.importorskip('numba')
-    from algos.td_mpc2 import LGConfig as Config, train_lg as train
+    from algos.td_mpc2 import LGConfig as Config, train_lg_scalar as train
     result = train(BoundedScalarLQR(), np.array([7,9]), Config(total_steps=4, n_checkpoints=2))
     np.testing.assert_array_equal(result['steps'], [0,2,4])
     assert result['gaps'].shape == (2,3)

@@ -89,11 +89,9 @@ class TDMPC2LG(TDMPC2):
     # LG describes the actor prior; the model/critics are linear/quadratic.
     name, variant, backend = 'td-mpc2-lg', 'lg', 'algos.td_mpc2'
     config_name, train_name = 'LGConfig', 'train_lg'
-    supported_problems = ('lqr_bounded',)
-    problem_description = 'bounded scalar problems'
-    label, color_slot = 'TD-MPC2-LG (scalar adaptation)', 3
-    role = 'Bounded scalar TD-MPC2-LQ adaptation; evaluation averages costs over three fixed planner streams.'
-    presets = {'matched': {}}
+    label, color_slot = 'TD-MPC2-LG', 3
+    role = 'Linear dynamics, quadratic cost and twin critics with a linear-Gaussian prior; sampling planner on the supplied environment.'
+    presets = {'suite': {}, 'matched': {}}
 
 
 class TDMPC2NN(TDMPC2):
