@@ -1,1 +1,1 @@
-"""Shared, reusable pieces: seeds, control math, concentration bounds, learning curves."""
+"""Shared utilities: hardware setup, run orchestration, networks, optimizers and reports."""

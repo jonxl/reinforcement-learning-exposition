@@ -7,18 +7,23 @@
 Run commands from the repository root with Python 3.12+ and `uv` installed:
 
 ```sh
-uv sync --extra lq
+python scripts/run.py devices
 ```
 
-The `lq` extra adds Numba for structured TD-MPC2. `uv sync` alone is sufficient
-for the other variants. The project uses NumPy, SciPy, Matplotlib, and PyTorch;
-PyTorch wheels are selected by platform as described under CPU and CUDA below.
+The launcher installs the dependencies and the `lq` extra (Numba) in a dedicated
+`.venv-hardware` environment, then reports the installed PyTorch backend and
+usable devices. `devices` probes kernels without training. All commands below
+use this launcher so an AMD installation is preserved.
+
+The existing `uv sync --extra lq` / `uv run main.py ...` workflow remains available
+for the repository's NVIDIA lockfile. It pins CUDA wheels on Linux and Windows;
+it is not the AMD setup path. The two environments are separate.
 
 ## Start with one run
 
 ```sh
-uv run main.py baseline --problem lqr
-uv run main.py crude --algos monte_carlo --problem lqr \
+python scripts/run.py baseline --problem lqr
+python scripts/run.py crude --algos monte_carlo --problem lqr \
   --seeds 1 --workers 1 \
   --set total_steps=10000 n_checkpoints=10
 ```
@@ -33,7 +38,7 @@ variation across training runs.
 To compare Monte Carlo and linear-Gaussian PPO across seeds:
 
 ```sh
-uv run main.py crude --algos monte_carlo ppo-lg --problem lqr \
+python scripts/run.py crude --algos monte_carlo ppo-lg --problem lqr \
   --seeds 8 --workers 4 \
   --set total_steps=100000 n_checkpoints=10
 ```
@@ -74,7 +79,7 @@ its report description records that limitation.
 ## All algorithms on one matched problem
 
 ```sh
-uv run --extra lq main.py matched-lq \
+python scripts/run.py matched-lq \
   --algos monte_carlo ppo-nn ppo-lg td-mpc2-nn td-mpc2-lg td3-lg td3-nn \
   --seeds 40 --steps 1000000 --checkpoints 20 \
   --workers 4 --master-seed 0 \
@@ -98,7 +103,7 @@ The command automatically creates an HTML and LaTeX report under
 ## Generated nonlinear suite
 
 ```sh
-uv run main.py suite \
+python scripts/run.py suite \
   --algos monte_carlo ppo-nn ppo-lg td-mpc2-nn \
   --count 10 --seeds 40 --steps 102400 --checkpoints 20 \
   --workers 4 --generator-seed 0 --master-seed 0 \
@@ -159,54 +164,86 @@ For `run` and `crude`, use `--set total_steps=... n_checkpoints=...` for algorit
 settings and `--problem-set key=value` for problem parameters. Overrides must be
 fields supported by the chosen algorithm; shared overrides in `crude` must work
 for every selected algorithm. These commands also accept `--gamma` and `--problem`.
-Use `uv run main.py <command> --help` for command-specific options.
+Use `python scripts/run.py <command> --help` for command-specific options.
 
 Seed batching controls execution rather than sample count. Each seed has its own
 random stream. Keep configuration, seed identifiers, problem parameters, and
 software versions with results you want to reproduce.
 
-## CPU and CUDA
-
-CPU is the default. Training commands accept mutually exclusive `--cpu` and
-`--gpu`. GPU execution requires a CUDA-enabled PyTorch installation and a working
-NVIDIA driver compatible with the installed CUDA runtime. Run `uv sync` on all
-platforms: the project automatically selects CUDA 13.2 PyTorch wheels on Windows
-and Linux, and native PyTorch wheels on macOS (Apple Silicon, macOS 14 or newer
-with the current dependency versions; Intel Macs are not supported by this lockfile).
-No separate CUDA toolkit is needed.
-The process must have access to the GPU devices (a restricted sandbox may hide them).
-`--gpu` checks visible CUDA devices with a small float64 computation, skips
-unusable devices, and falls back to CPU with a warning if none work. This handles
-missing GPUs and drivers that cannot execute this build; it does not install a
-different CUDA runtime or update drivers automatically. macOS uses CPU; Apple
-Metal/MPS acceleration is not implemented. Structured variants and Monte Carlo
-retain CPU backends. A failure later during training is not automatically retried.
-
-The same command works in Windows PowerShell, macOS, and Linux shells:
+## Hardware setup and seed batching
 
 ```sh
-uv run main.py run --algo ppo-nn --seeds 8 --gpu --seed-batch-size 4
+python scripts/run.py devices
+python scripts/run.py run --algo ppo-nn --seeds 64 --seed-batch-size 8 --workers-per-gpu 2
 ```
+
+The first invocation creates `.venv-hardware` using Python 3.12 and installs
+`pyproject.toml` requirements with `uv pip install --torch-backend auto`.
+uv selects a backend based on detected hardware/drivers. Setup requires network
+access; later invocations reuse the environment. The launcher does not install
+drivers. AMD ROCm requires an officially supported GPU/OS/driver combination;
+not every Radeon or AMD operating-system configuration is supported.
+
+PyTorch ROCm deliberately uses `torch.cuda` and `cuda:0` device names. These names
+in logs therefore do not imply NVIDIA. `devices` and each run's provenance record
+CUDA versus ROCm and the runtime version. The probe checks per-seed batched
+matrix operations and backward gradients in float32 and float64, skipping devices
+that fail. A runtime failure during training is propagated, not silently retried.
+
+Training commands default to `--auto`: use supported NVIDIA/AMD GPUs for neural
+algorithms, otherwise CPU. `--gpu` requests the same selection with a warning
+when no GPU can be used. `--cpu` avoids GPU probing. Structured algorithms and
+Monte Carlo stay on CPU. Apple MPS and Intel XPU execution are not implemented.
+An Intel PyTorch build selected by uv will therefore use CPU in this project.
+
+To refresh setup after changing GPUs/drivers, use `--refresh-env`. To select a
+backend explicitly, use `--torch-backend` (a value supported by the installed uv):
 
 ```sh
-uv run main.py suite --algos ppo-nn td-mpc2-nn \
-  --count 2 --seeds 8 --steps 10240 \
-  --gpu --seed-batch-size 4 --out results/gpu_trial
+python scripts/run.py --refresh-env devices
+python scripts/run.py --torch-backend cpu devices
 ```
 
-CUDA defaults to one spawned worker per device with work. Set `--workers-per-gpu`
-to run multiple independent training processes on each GPU; `--workers` controls
-CPU execution and CPU fallback. Workers pull seed batches as they finish, and
-their total number is capped by the number of batches. For example, this runs
-64 seeds in batches of 8, with up to two concurrent workers per GPU:
+For an explicit ROCm/CUDA backend, pass the same `--torch-backend` on subsequent
+launcher calls, or set `RL_TORCH_BACKEND` in your shell. Otherwise the default
+`auto` selection is reapplied. Changing project requirements also reruns setup.
+This hardware-specific environment resolves dependency versions from the project
+constraints rather than the NVIDIA `uv.lock`. Its exact installed versions are
+saved in `.venv-hardware/requirements-resolved.txt`; run provenance records
+PyTorch, NumPy, runtime versions, platform, and source hashes. Preserve these with
+results. The locked NVIDIA workflow remains available for reproducing that setup.
 
-```sh
-uv run main.py run --algo ppo-nn --seeds 64 --gpu --workers-per-gpu 2 --seed-batch-size 8
-```
+All three neural variants train independent seeds together:
 
-Each worker uses additional GPU memory. More workers are not guaranteed to be
-faster; compare elapsed time for the same experiment. Suites still run algorithms
-and problems in sequence; this option parallelizes seed jobs within each run.
+| Component | Work and placement |
+| --- | --- |
+| `utils/networks.py` | Seed-axis MLP tensors, batched matrix products and per-seed gradients |
+| `utils/optim.py` | Shared NumPy and PyTorch Adam backends and optimizer state |
+| `algos/ppo.py` | Neural actor and critic, one independent parameter set per seed |
+| `algos/td3.py` | Neural actor and twin critics; the critic axis is flattened as `2 * seeds` |
+| `algos/td_mpc2.py` | Neural world model, critic ensemble, and sampling planner batched over seeds |
+| `utils/gpu.py` | Hardware environment setup, NVIDIA/AMD discovery, kernel probes and CPU fallback |
+| `utils/rollouts.py` | Splitting seed batches, scheduling processes and merging results |
+| `utils/envs.py` | CPU NumPy simulation, costs and reference scoring; neural policy calls transfer tensors |
+
+A weight tensor is effectively `(seeds, inputs, outputs)` and a network input is
+`(seeds, samples, inputs)`. Seeds have independent random streams, parameters and
+optimizer states; they do not share a trained network. `--seeds` counts independent
+runs; `--seed-batch-size` sets how many are stacked in each worker job.
+`--workers-per-gpu` sets concurrent worker processes per GPU (default 1).
+`--workers` controls CPU work and CPU fallback. Workers pull another seed batch
+when they finish, and total workers are capped by the number of available batches.
+
+PPO and TD-MPC2 default to float32 neural calculations on GPU, float64 on CPU;
+`--set precision=float64` overrides this for those algorithms. TD3 currently uses
+float64 on either device. Environment calculations remain float64. GPU batch
+size defaults were tuned on NVIDIA hardware and are not AMD performance claims;
+start with an explicit small batch such as 8. More workers and larger batches
+consume more memory and are not necessarily faster. Suites run algorithms and
+problems in sequence; this concurrency applies within each algorithm's run.
+
+References: [uv PyTorch backend selection](https://docs.astral.sh/uv/guides/integration/pytorch/)
+and [PyTorch ROCm semantics](https://docs.pytorch.org/docs/stable/notes/hip.html).
 
 Interactive terminals automatically show an overall completed-seed bar and one
 training bar for each active seed, with physical steps, PPO iterations or TD
@@ -269,16 +306,18 @@ One file per algorithm family:
 | `algos/monte_carlo.py` | Tabular Monte Carlo control |
 | `algos/families.py` | Registry: each variant's module, config and train names, devices, GPU batch, presets, labels |
 | `utils/envs.py` | Control math, LQR/LQI/NLQR baselines, the energy NLQR family, bounded LQR, registry, simulator, scoring |
-| `utils/networks.py` | Independent per-seed MLPs, masked Adam, per-seed clipping and reductions, precision |
+| `utils/networks.py` | Independent per-seed MLPs, per-seed clipping and reductions, precision |
+| `utils/optim.py` | Shared NumPy and PyTorch Adam backends |
 | `utils/seeds.py` | Seed drawing, per-seed random streams, training reward window |
 | `utils/learning_curves.py` | Concentration bounds and learning-curve statistics |
 | `utils/graphs.py`, `utils/benchmarks.py` | Figures; suites, matched comparison and reports |
 | `utils/progress.py` | Terminal progress |
-| `rollouts.py` | Run driver, device selection, batch merging and persistence |
+| `utils/gpu.py` | Hardware environment setup, device detection and CPU fallback; independent of algorithms |
+| `utils/rollouts.py` | Run driver, worker scheduling, batch merging and persistence |
 
 A registered variant names its module (`backend`) and the config and train
 functions in it (`config_name`, `train_name`). Results carry a leading seed axis
-and one shared `steps` array; `rollouts.merge_batches` validates that contract
+and one shared `steps` array; `utils.rollouts.merge_batches` validates that contract
 before merging worker results. CPU and CUDA jobs use the same scheduler.
 Adding a learner still requires expressing its numerical operations with a seed
 axis; a scheduler cannot vectorize an arbitrary Python training loop.

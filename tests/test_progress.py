@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 from rich.console import Console
 
-import rollouts
+from utils import rollouts
 from algos import ppo, td_mpc2
 from utils import envs, progress
 

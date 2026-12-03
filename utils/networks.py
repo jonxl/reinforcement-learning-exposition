@@ -116,35 +116,6 @@ def finite_by_seed(grads: list[torch.Tensor]) -> torch.Tensor:
     return ok
 
 
-class Adam:
-    """Adam (descent) over a list of per-seed tensors, with a per-seed mask.
-
-    A masked seed keeps its parameters and its optimizer state, so a seed that has diverged or
-    produced a non-finite gradient is frozen without touching the others. Step counts are per seed as well, so temporarily masked updates do not
-    change bias correction when that seed resumes.
-    """
-
-    def __init__(self, params: Params, lr: float, b1: float = 0.9, b2: float = 0.999, eps: float = 1e-8):
-        self.params, self.lr, self.b1, self.b2, self.eps = params, lr, b1, b2, eps
-        self.m = [torch.zeros_like(p) for p in params]
-        self.v = [torch.zeros_like(p) for p in params]
-        self.t = torch.zeros(params[0].shape[0], dtype=torch.int64, device=params[0].device)
-
-    def step(self, grads: list[torch.Tensor], mask: torch.Tensor) -> None:
-        self.t += mask
-        t = self.t.to(dtype=self.params[0].dtype).clamp(min=1)
-        c1, c2 = 1.0 - self.b1**t, 1.0 - self.b2**t
-        with torch.no_grad():
-            for i, (p, g) in enumerate(zip(self.params, grads)):
-                keep = mask.reshape((-1,) + (1,) * (g.dim() - 1))
-                g = torch.where(keep, g, torch.zeros_like(g))
-                self.m[i] = torch.where(keep, self.b1 * self.m[i] + (1 - self.b1) * g, self.m[i])
-                self.v[i] = torch.where(keep, self.b2 * self.v[i] + (1 - self.b2) * g**2, self.v[i])
-                shape = (-1,) + (1,) * (p.dim() - 1)
-                step = self.lr * (self.m[i] / c1.reshape(shape)) / (torch.sqrt(self.v[i] / c2.reshape(shape)) + self.eps)
-                p -= torch.where(keep, step, torch.zeros_like(step))
-
-
 # ================================================================================================
 # Per-seed reductions
 # ================================================================================================

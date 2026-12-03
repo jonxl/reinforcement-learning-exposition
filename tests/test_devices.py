@@ -4,15 +4,16 @@ from threading import Barrier
 import numpy as np
 import pytest
 import torch
-import rollouts
+from utils import rollouts, gpu
 from main import build_parser
-from rollouts import select_devices
+from utils.gpu import select_devices
 from algos import ppo, td_mpc2
 from utils import envs
 
 
 def test_flags_and_cuda_discovery(monkeypatch):
-    monkeypatch.setattr(rollouts, '_probe_cuda', lambda device: None)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda i: f"test GPU {i}")
+    monkeypatch.setattr(gpu, '_probe_cuda', lambda device: None)
     parser = build_parser()
     for command in (['run','--algo','ppo-nn'], ['crude'], ['suite'], ['matched-lq']):
         assert parser.parse_args(command+['--gpu']).device == 'gpu'
@@ -21,41 +22,43 @@ def test_flags_and_cuda_discovery(monkeypatch):
         with pytest.raises(SystemExit): parser.parse_args(command+['--cpu','--gpu'])
     monkeypatch.setattr(torch.cuda,'is_available',lambda: False)
     with pytest.warns(RuntimeWarning,match='falling back'):
-        assert select_devices('gpu','ppo-nn') == ['cpu']
+        assert select_devices('gpu', supports_gpu=True, label='ppo-nn') == ['cpu']
     monkeypatch.setattr(torch.cuda,'is_available',lambda: True)
     monkeypatch.setattr(torch.cuda,'device_count',lambda: 2)
-    assert select_devices('gpu','ppo-nn') == ['cuda:0','cuda:1']
-    assert select_devices('gpu','ppo-lg') == ['cpu']
-    assert select_devices('cpu','ppo-nn') == ['cpu']
+    assert select_devices('gpu', supports_gpu=True, label='ppo-nn') == ['cuda:0','cuda:1']
+    assert select_devices('gpu', supports_gpu=False, label='ppo-lg') == ['cpu']
+    assert select_devices('cpu', supports_gpu=True, label='ppo-nn') == ['cpu']
 
 
 def test_unusable_cuda_falls_back(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda i: f"test GPU {i}")
     monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
     monkeypatch.setattr(torch.cuda, 'device_count', lambda: 1)
     def fail(device):
         raise RuntimeError('no kernel image is available')
-    monkeypatch.setattr(rollouts, '_probe_cuda', fail)
+    monkeypatch.setattr(gpu, '_probe_cuda', fail)
     with pytest.warns(RuntimeWarning) as caught:
-        assert select_devices('gpu', 'ppo-nn') == ['cpu']
+        assert select_devices('gpu', supports_gpu=True, label='ppo-nn') == ['cpu']
     assert any('falling back to CPU' in str(w.message) for w in caught)
 
 
 def test_usable_gpu_retained_when_another_fails(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda i: f"test GPU {i}")
     monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
     monkeypatch.setattr(torch.cuda, 'device_count', lambda: 2)
     def probe(device):
         if device == 'cuda:0':
             raise RuntimeError('driver error')
-    monkeypatch.setattr(rollouts, '_probe_cuda', probe)
+    monkeypatch.setattr(gpu, '_probe_cuda', probe)
     with pytest.warns(RuntimeWarning, match='skipping device'):
-        assert select_devices('gpu', 'ppo-nn') == ['cuda:1']
+        assert select_devices('gpu', supports_gpu=True, label='ppo-nn') == ['cuda:1']
 
 
 def test_gpu_queue_preserves_order_and_assigns_devices(monkeypatch):
     monkeypatch.setattr(rollouts,'ProcessPoolExecutor',lambda **kw: ThreadPoolExecutor(max_workers=1))
     monkeypatch.setattr(rollouts,'_run_chunk',lambda a,p,g,params,chunk,cfg: (chunk.tolist(),cfg.device))
     chunks=[np.array([i]) for i in range(7)]
-    parts=rollouts._gpu_batches('ppo-nn','lqr',.5,{},chunks,ppo.NNConfig(),['cuda:0','cuda:1'])
+    parts=rollouts._device_batches('ppo-nn','lqr',.5,{},chunks,ppo.NNConfig(),['cuda:0','cuda:1'])
     assert [p[0] for p in parts] == [[i] for i in range(7)]
     assert {p[1] for p in parts} == {'cuda:0','cuda:1'}
 
@@ -79,7 +82,7 @@ def test_two_workers_share_one_gpu_concurrently(monkeypatch):
         return chunk.tolist(), cfg.device
     monkeypatch.setattr(rollouts, '_run_chunk', run_chunk)
     chunks = [np.array([i]) for i in range(4)]
-    parts = rollouts._gpu_batches('ppo-nn', 'lqr', .5, {}, chunks, ppo.NNConfig(),
+    parts = rollouts._device_batches('ppo-nn', 'lqr', .5, {}, chunks, ppo.NNConfig(),
                                  ['cuda:0'], workers_per_gpu=2)
     assert parts == [([i], 'cuda:0') for i in range(4)]
 
@@ -120,3 +123,51 @@ def test_cuda_neural_backends():
     result=td_mpc2.train_nn(problem,[3],cfg)
     assert result['updates'][0,-1] == 3
     assert np.isfinite(result['model_parameters']).all()
+
+
+def test_rocm_uses_shared_cuda_seed_scheduler(monkeypatch):
+    monkeypatch.setattr(torch.version, 'hip', '7.2')
+    monkeypatch.setattr(torch.version, 'cuda', None)
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(torch.cuda, 'device_count', lambda: 2)
+    monkeypatch.setattr(torch.cuda, 'get_device_name', lambda i: f'AMD test GPU {i}')
+    probed = []
+    monkeypatch.setattr(gpu, '_probe_cuda', probed.append)
+    for algorithm in ('ppo-nn', 'td3-nn', 'td-mpc2-nn'):
+        assert select_devices('auto', label=algorithm) == ['cuda:0', 'cuda:1']
+    assert probed == ['cuda:0', 'cuda:1'] * 3
+    assert rollouts.provenance()['torch_backend'] == 'rocm'
+    assert rollouts.provenance()['hip_runtime'] == '7.2'
+
+
+def test_auto_defaults_and_cpu_without_gpu(monkeypatch):
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: False)
+    parser = build_parser()
+    for command in (['run', '--algo', 'td3-nn'], ['crude'], ['suite'], ['matched-lq']):
+        assert parser.parse_args(command).device == 'auto'
+        assert parser.parse_args(command + ['--auto']).device == 'auto'
+        with pytest.raises(SystemExit):
+            parser.parse_args(command + ['--auto', '--cpu'])
+    assert select_devices('auto', supports_gpu=True, label='td3-nn') == ['cpu']
+
+
+def test_diagnostics_expose_probe_failure(monkeypatch):
+    monkeypatch.setattr(torch.version, 'hip', '7.2')
+    monkeypatch.setattr(torch.cuda, 'is_available', lambda: True)
+    monkeypatch.setattr(torch.cuda, 'device_count', lambda: 1)
+    monkeypatch.setattr(torch.cuda, 'get_device_name', lambda i: 'unsupported AMD GPU')
+    def fail(device):
+        raise RuntimeError('unsupported architecture')
+    monkeypatch.setattr(gpu, '_probe_cuda', fail)
+    info = gpu.device_inventory()
+    assert info['devices'] == [dict(device='cuda:0', name='unsupported AMD GPU',
+                                    usable=False, error='unsupported architecture')]
+    with pytest.warns(RuntimeWarning):
+        assert select_devices('auto', supports_gpu=True, label='td3-nn') == ['cpu']
+
+
+def test_probe_exercises_forward_and_backward(monkeypatch):
+    synchronized = []
+    monkeypatch.setattr(torch.cuda, 'synchronize', synchronized.append)
+    gpu._probe_cuda('cpu')  # exercise real batched kernels without requiring a GPU
+    assert synchronized == ['cpu']

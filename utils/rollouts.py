@@ -15,8 +15,8 @@ metadata (seeds, config, baseline) to reproduce any figure.
 Because every seed draws its random numbers from its own generator, the result of a seed does not
 depend on the chunking or on the number of workers.
 
-Also here: execution-device selection (structured NumPy algorithms stay on CPU), validated merging
-of seed batches, atomic persistence and provenance.
+Device setup and detection live in ``utils.gpu``. This module handles seed-batch
+scheduling, validated merging, atomic persistence and provenance.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ import json
 import os
 import platform
 import time
-import warnings
 import multiprocessing as mp
 from contextlib import ExitStack, redirect_stdout, redirect_stderr
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
@@ -38,53 +37,10 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 import torch
 
-from utils import envs, seeds
+from utils import envs, seeds, gpu
 from utils.learning_curves import LearningCurves
 from utils.progress import RunProgress, WorkerOutput, reporting
 from algos.families import VARIANTS, ALIASES, canonical_name, get_algorithm
-
-
-# ================================================================================================
-# Execution devices
-# Execution-device selection; structured NumPy algorithms remain on CPU.
-# ================================================================================================
-
-
-def _probe_cuda(device):
-    """Exercise allocation and float64 kernels before committing a training job."""
-    x = torch.ones((2, 2), dtype=torch.float64, device=device)
-    (x @ x).sum().item()
-    torch.cuda.synchronize(device)
-
-
-def select_devices(request, algorithm):
-    if request not in ('cpu', 'gpu'):
-        raise ValueError('device must be cpu or gpu')
-    if request == 'cpu':
-        return ['cpu']
-    if 'cuda' not in get_algorithm(algorithm).devices:
-        print(f'{algorithm}: CPU backend (GPU request applies to neural variants)', flush=True)
-        return ['cpu']
-    try:
-        count = torch.cuda.device_count() if torch.cuda.is_available() else 0
-    except (RuntimeError, AssertionError) as exc:
-        warnings.warn(f'CUDA discovery failed ({exc}); falling back to CPU.', RuntimeWarning, stacklevel=2)
-        return ['cpu']
-    if not count:
-        warnings.warn('CUDA is unavailable; falling back to CPU.', RuntimeWarning, stacklevel=2)
-        return ['cpu']
-    devices = []
-    for i in range(count):
-        device = f'cuda:{i}'
-        try:
-            _probe_cuda(device)
-        except (RuntimeError, AssertionError) as exc:
-            warnings.warn(f'{device} is unusable ({exc}); skipping device.', RuntimeWarning, stacklevel=2)
-        else:
-            devices.append(device)
-    if not devices:
-        warnings.warn('No usable CUDA devices; falling back to CPU.', RuntimeWarning, stacklevel=2)
-    return devices or ['cpu']
 
 
 # ================================================================================================
@@ -161,11 +117,12 @@ def save_batch(directory, index, seeds, result, context=None):
 
 def provenance():
     """Record numerical-library versions and the source used to start this run."""
-    root = Path(__file__).resolve().parent
+    root = Path(__file__).resolve().parents[1]
     sources = sorted([*root.glob('algos/*.py'), *root.glob('utils/*.py'),
-                      root/'rollouts.py', root/'main.py'])
+                      root/'main.py'])
     return dict(python=platform.python_version(), platform=platform.platform(),
                 numpy=np.__version__, torch=torch.__version__, cuda_runtime=torch.version.cuda,
+                hip_runtime=torch.version.hip, torch_backend=gpu.torch_backend(),
                 source_sha256={str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
                                for p in sources})
 
@@ -259,9 +216,6 @@ def _device_batches(algo_name, problem_name, gamma, problem_params, chunks, cfg,
     return parts
 
 
-_gpu_batches = _device_batches  # Backward-compatible scheduler entry point.
-
-
 def run(
     algo_name: str,
     problem_name: str = "lqr",
@@ -282,21 +236,21 @@ def run(
     algo = get_algo(algo_name)
     algo.validate_problem(problem_name)
     if overrides and 'device' in overrides:
-        raise ValueError('Select execution with --cpu/--gpu, not --set device=...')
+        raise ValueError('Select execution with --cpu/--gpu/--auto, not --set device=...')
     if n_seeds < 1 or (workers is not None and workers < 1):
         raise ValueError('seeds and workers must be positive')
     if seed_batch_size is not None and seed_batch_size < 1:
         raise ValueError('seed_batch_size must be positive')
     if workers_per_gpu < 1:
         raise ValueError('workers_per_gpu must be positive')
-    devices = select_devices(device, algo_name)
+    devices = gpu.select_devices(device, supports_gpu='cuda' in algo.devices, label=algo_name)
     cfg = make_config(algo, overrides)
     problem_params = dict(problem_params or {})
     problem = envs.make_problem(problem_name, gamma, **problem_params)
     eval_seeds = seeds.split_seeds(n_tune=0, n_eval=n_seeds, master_seed=master_seed).eval
 
-    gpu = devices[0].startswith('cuda:')
-    if gpu:
+    use_gpu = devices[0].startswith('cuda:')
+    if use_gpu:
         batch_size = seed_batch_size or algo.gpu_seed_batch
         chunks = [eval_seeds[i:i+batch_size] for i in range(0, n_seeds, batch_size)]
         devices = devices[:len(chunks)]
@@ -321,11 +275,11 @@ def run(
     t0 = time.perf_counter()
     with RunProgress(f'{problem_name}: {algo_name}', n_seeds) as progress, ExitStack() as stack:
         queue = None
-        if progress.enabled and (gpu or actual_workers > 1):
+        if progress.enabled and (use_gpu or actual_workers > 1):
             manager = stack.enter_context(mp.get_context('spawn').Manager())
             queue = manager.Queue()
-        if gpu:
-            parts = _gpu_batches(algo_name, problem_name, gamma, problem_params, chunks, cfg, devices,
+        if use_gpu:
+            parts = _device_batches(algo_name, problem_name, gamma, problem_params, chunks, cfg, devices,
                                  workers_per_gpu, progress, queue, completed)
         elif actual_workers == 1:
             parts = []
@@ -388,7 +342,6 @@ def to_curves(arrays: dict, meta: dict) -> LearningCurves:
         name=meta["algo"],
         meta=meta,
     )
-
 
 def _checked_gaps(gaps: np.ndarray, tol: float = 1e-6) -> np.ndarray:
     """Clip round-off below zero; a clearly negative gap means J < J*, i.e. a bug or a truncated rollout."""

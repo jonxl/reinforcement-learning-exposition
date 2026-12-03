@@ -2,7 +2,7 @@ import inspect
 import json
 import numpy as np
 import pytest
-import rollouts
+from utils import rollouts
 from algos.families import PPO, PPONN, PPOLG, TDMPC2, TDMPC2LG, TDMPC2NN, canonical_algorithms
 from utils import envs
 from utils.graphs import label, color

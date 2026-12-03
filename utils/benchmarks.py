@@ -16,7 +16,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.ticker import PercentFormatter, MaxNLocator
 
-import rollouts
+from utils import rollouts
 from algos.families import VARIANTS, ALIASES, canonical_name, canonical_algorithms, get_algorithm
 from utils import envs
 from utils.envs import EnergyNLQRProblem, BoundedScalarLQR, generate_parameters, validate
@@ -199,9 +199,9 @@ def problem_report(runs, out, problem_id=None):
     return report
 
 
-def suite_report(root, out=None):
+def suite_report(root, out=None, grouped=False):
     """Render every fixed instance in a saved suite, with its declared algorithms."""
-    import rollouts
+    from utils import rollouts
     root = Path(root)
     out = Path(out) if out else root/'benchmark_report'
     manifest = json.loads((root/'problems.json').read_text())
@@ -212,7 +212,14 @@ def suite_report(root, out=None):
         for name in manifest['algorithms']:
             arrays, meta = rollouts.load(root/case['id']/name)
             runs.append((rollouts.to_curves(arrays, meta), arrays, meta))
-        reports.append(problem_report(runs, out/case['id'], case['id']))
+        groups = [('all', runs)]
+        if grouped:
+            groups = [(variant, [run for name, run in zip(manifest['algorithms'], runs)
+                                  if get_algorithm(name).variant == variant or name == 'monte_carlo'])
+                      for variant in ('lg', 'nn')] + groups
+        for group, selected in groups:
+            identity = f"{case['id']}/{group}" if grouped else case['id']
+            reports.append(problem_report(selected, out/identity, identity))
     (out/'index.html').write_text('<!doctype html><meta charset="utf-8"><h1>Fixed-problem benchmark</h1>'
         '<p>Each problem has its own exact reference. Training seeds are averaged within each problem.</p><ul>'+
         ''.join(f'<li><a href="{html.escape(r["problem_id"])}/index.html">{html.escape(r["problem_id"])}'
@@ -226,10 +233,37 @@ def suite_report(root, out=None):
     (out/'manifest.json').write_text(json.dumps(dict(source=str(root.resolve()),
         generator_seed=manifest.get('generator_seed'), profile=manifest.get('profile'),
         fixed_problems=manifest['cases'],
-        problem_ids=[r['problem_id'] for r in reports], algorithms=manifest['algorithms']), indent=2))
+        problem_ids=[r['problem_id'] for r in reports], algorithms=manifest['algorithms'],
+        grouped=grouped), indent=2))
     pdf = compile_report(out)
     if pdf is not None:
         print(f'PDF report: {pdf}', flush=True)
+    return out
+
+
+def comparison_report(roots, out):
+    """Rebuild LG, NN and combined views, then bind them into one final report."""
+    out = Path(out)
+    roots = [Path(root) for root in roots]
+    if len({root.name for root in roots}) != len(roots):
+        raise ValueError('Comparison source directories must have distinct names')
+    sections, links, sources = [], [], []
+    for root in roots:
+        destination = suite_report(root, out/root.name, grouped=True)
+        info = json.loads((destination/'manifest.json').read_text())
+        sections.append(r'\part{'+tex_escape(root.name)+'}')
+        sections.extend(r'\input{'+(destination/identity/'report.tex').resolve().as_posix()+'}'
+                        for identity in info['problem_ids'])
+        links.append(f'<li><a href="{html.escape(root.name)}/index.html">{html.escape(root.name)}</a></li>')
+        sources.append(info)
+    (out/'benchmark.tex').write_text('\n'.join([
+        r'\documentclass{article}\usepackage[margin=1in]{geometry}\usepackage{graphicx}',
+        r'\usepackage[colorlinks=true]{hyperref}\usepackage{bookmark}\begin{document}',
+        r'\tableofcontents\clearpage', *sections, r'\end{document}']))
+    (out/'index.html').write_text('<!doctype html><meta charset="utf-8"><h1>Algorithm comparisons</h1><ul>'
+                                + ''.join(links) + '</ul>')
+    (out/'manifest.json').write_text(json.dumps(sources, indent=2))
+    compile_report(out)
     return out
 
 
@@ -265,10 +299,14 @@ def compile_report(out):
 
 
 def run_suite(out, count=10, seeds=2, steps=4096, workers=1, generator_seed=0,
-              master_seed=0, gamma=.99, algorithms=rollouts.DEFAULT_BENCHMARK_ALGOS, profile="moderate", checkpoints=4, device="cpu", seed_batch_size=None, workers_per_gpu=1):
+              master_seed=0, gamma=.99, algorithms=rollouts.DEFAULT_BENCHMARK_ALGOS, profile="moderate", checkpoints=4, device="cpu", seed_batch_size=None, workers_per_gpu=1,
+              training_profile="suite", include_lqr_reference=True):
     algorithms = canonical_algorithms(algorithms)
-    if min(count, seeds, steps, workers, checkpoints) < 1 or steps % 512:
-        raise ValueError("count, seeds and workers must be positive; steps must be a positive multiple of 512")
+    if training_profile not in ("suite", "matched"):
+        raise ValueError("Unknown training profile")
+    quantum = 2000 if training_profile == "matched" else 512
+    if min(count, seeds, steps, workers, checkpoints) < 1 or steps % quantum:
+        raise ValueError(f"Positive counts required; steps must be a positive multiple of {quantum}")
     if not 0 < gamma < 1:
         raise ValueError("gamma must lie strictly between zero and one")
     if not algorithms or len(set(algorithms)) != len(algorithms) or set(algorithms) - set(rollouts.ALGOS):
@@ -276,13 +314,13 @@ def run_suite(out, count=10, seeds=2, steps=4096, workers=1, generator_seed=0,
     root = Path(out)
     for algo in algorithms:
         get_algorithm(algo).validate_problem('nlqr_energy')
-        get_algorithm(algo).configuration('suite', steps, checkpoints)
+        get_algorithm(algo).configuration(training_profile, steps, checkpoints)
     root.mkdir(parents=True, exist_ok=False)
     parameters = generate_parameters(count, generator_seed, gamma, profile)
-    cases = [("lqr", "lqr", {})] + [(f"nlqr_{i:02d}", "nlqr_energy", p) for i, p in enumerate(parameters)]
+    cases = ([("lqr", "lqr", {})] if include_lqr_reference else []) + [(f"nlqr_{i:02d}", "nlqr_energy", p) for i, p in enumerate(parameters)]
     manifest = dict(generator_seed=generator_seed, master_seed=master_seed, gamma=gamma,
                     count=count, seeds=seeds, steps_per_seed=steps, workers=workers, algorithms=list(algorithms),
-                    profile=profile, checkpoints=checkpoints,
+                    profile=profile, training_profile=training_profile, checkpoints=checkpoints,
                     purpose="Pilot learning curves; no convergence or confidence claim", Sigma=[[0, 0], [0, 0]],
                     cases=[])
     for name, kind, params in cases:
@@ -304,7 +342,7 @@ def run_suite(out, count=10, seeds=2, steps=4096, workers=1, generator_seed=0,
     rows = []
     for name, kind, params in cases:
         for algo in algorithms:
-            config = get_algorithm(algo).configuration('suite', steps, checkpoints)
+            config = get_algorithm(algo).configuration(training_profile, steps, checkpoints)
             print(f"{name}: {algo}, {seeds} seeds x {steps} steps", flush=True)
             directory = rollouts.run(algo, kind, seeds, master_seed, gamma, workers,
                                      config, out_dir=root / name / algo, problem_params=params, device=device, seed_batch_size=seed_batch_size, workers_per_gpu=workers_per_gpu)

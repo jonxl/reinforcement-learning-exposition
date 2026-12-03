@@ -31,7 +31,7 @@ def test_report_seed_selection_averaging_and_shared_limits(tmp_path):
 def test_primary_defaults_and_optional_linear_baseline():
     import inspect
     from main import build_parser
-    from rollouts import DEFAULT_BENCHMARK_ALGOS
+    from utils.rollouts import DEFAULT_BENCHMARK_ALGOS
     from utils.benchmarks import run_suite
     parser = build_parser()
     for command in ('suite', 'crude'):
@@ -39,6 +39,69 @@ def test_primary_defaults_and_optional_linear_baseline():
         assert parser.parse_args([command, '--algos', 'ppo', 'monte_carlo', 'ppo_linear']).algos == [
             'ppo', 'monte_carlo', 'ppo_linear']
     assert inspect.signature(run_suite).parameters['algorithms'].default == DEFAULT_BENCHMARK_ALGOS
+
+
+def test_grouped_report_reuses_runs_and_binds_all_views(tmp_path, monkeypatch):
+    from utils import benchmarks
+    from algos.families import VARIANTS
+    loaded, rendered = [], []
+    for name in ('lqr', 'nlqr'):
+        root = tmp_path/name
+        root.mkdir()
+        (root/'problems.json').write_text(json.dumps(dict(
+            algorithms=list(VARIANTS), cases=[dict(id='case')])) )
+    def load(path):
+        loaded.append(path)
+        return {}, {'algo': path.name}
+    def render(runs, out, identity):
+        out.mkdir(parents=True)
+        (out/'report.tex').write_text(identity)
+        rendered.append([run[2]['algo'] for run in runs])
+        return dict(problem_id=identity, problem='test')
+    monkeypatch.setattr(benchmarks.rollouts, 'load', load)
+    monkeypatch.setattr(benchmarks.rollouts, 'to_curves', lambda *args: None)
+    monkeypatch.setattr(benchmarks, 'problem_report', render)
+    monkeypatch.setattr(benchmarks, 'compile_report', lambda out: None)
+    out = benchmarks.comparison_report([tmp_path/'lqr', tmp_path/'nlqr'], tmp_path/'report')
+    assert len(loaded) == 2*len(VARIANTS)
+    assert rendered[0] == ['ppo-lg', 'td-mpc2-lg', 'td3-lg', 'monte_carlo']
+    assert rendered[1] == ['ppo-nn', 'td-mpc2-nn', 'td3-nn', 'monte_carlo']
+    assert rendered[2] == list(VARIANTS)
+    assert (out/'benchmark.tex').read_text().count('\\input{') == 6
+
+
+def test_million_step_matched_presets_have_no_rounding():
+    from algos.families import VARIANTS, get_algorithm
+    for name in VARIANTS:
+        algo = get_algorithm(name)
+        cfg = algo.Config(**algo.configuration('matched', 1_000_000, 100))
+        quantum = cfg.horizon*cfg.n_envs if name.startswith('ppo') else (
+            cfg.horizon if name == 'monte_carlo' else 1)
+        assert cfg.total_steps % quantum == 0
+
+
+def test_comparison_script_controls_and_report_only(tmp_path):
+    import os
+    import subprocess
+    from pathlib import Path
+    executable = tmp_path/'python'
+    log = tmp_path/'commands'
+    executable.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$COMMAND_LOG"\n')
+    executable.chmod(0o755)
+    env = dict(os.environ, PATH=f'{tmp_path}:{os.environ["PATH"]}', COMMAND_LOG=str(log))
+    script = Path(__file__).resolve().parents[1]/'scripts/compare-all.sh'
+    subprocess.run(['bash', str(script), '--steps', str(tmp_path/'results')], env=env, check=True)
+    commands = log.read_text().splitlines()
+    assert len(commands) == 3
+    for command in commands[:2]:
+        assert '--seeds 256 --steps 1000000' in command
+    assert '--count 10' in commands[1]
+    assert '--training-profile matched --no-lqr-reference' in commands[1]
+    assert 'td-mpc2-lg' not in commands[1]
+    assert '--grouped' in commands[2]
+    log.write_text('')
+    subprocess.run(['bash', str(script), '--report', str(tmp_path/'results')], env=env, check=True)
+    assert log.read_text().splitlines() == [commands[2]]
 
 
 def test_no_pooling_different_problems(tmp_path):

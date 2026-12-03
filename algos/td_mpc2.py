@@ -20,6 +20,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from utils import envs, networks, progress
+from utils.optim import NumpyAdam, TorchAdam
 from utils.envs import BoundedScalarLQR, scalar_lqr
 from utils.networks import per_seed_mean, finite
 from utils.seeds import SeedStreams, draw, choose, RewardWindow
@@ -301,8 +302,8 @@ class NNLearner:
         self.device = torch.device(cfg.device)
         self.dtype = networks.resolve_dtype(self.device, cfg.precision)
         self.model = WorldModel(n_state, n_action, cfg, self.streams['init'], self.dtype).to(self.device)
-        self.model_opt = networks.Adam(self.model.model_parameters(), cfg.lr)
-        self.actor_opt = networks.Adam(list(self.model.actor.parameters()), cfg.lr)
+        self.model_opt = TorchAdam(self.model.model_parameters(), cfg.lr)
+        self.actor_opt = TorchAdam(list(self.model.actor.parameters()), cfg.lr)
         # Warm start of the training planner, (seed, stream = 1, horizon, action).
         self.mean = torch.zeros((self.count, 1, cfg.horizon, n_action), dtype=self.dtype, device=self.device)
         self.scale = torch.ones(self.count, dtype=self.dtype, device=self.device)
@@ -653,7 +654,13 @@ class LQLearner:
         for seed in seeds:self.rng.append([np.random.default_rng(s) for s in np.random.SeedSequence(int(seed)).spawn(4)])
         self.p=np.zeros((M,16));self.p[:,2:14]=np.stack([r[0].normal(0,.01,12) for r in self.rng]);self.p[:,15]=np.log(.5)
         self.target=self.p[:,6:14].copy();self.mean=np.zeros((M,cfg.horizon));self.scale=np.ones(M)
-        self.m=np.zeros_like(self.p);self.v=np.zeros_like(self.p);self.t=[0,0]
+        self.m=np.zeros_like(self.p);self.v=np.zeros_like(self.p)
+        self.optimizers = []
+        for sl in (slice(0,14), slice(14,16)):
+            optimizer = NumpyAdam({'p': self.p[:,sl]}, cfg.lr, maximize=False)
+            optimizer.m['p'] = self.m[:,sl]
+            optimizer.v['p'] = self.v[:,sl]
+            self.optimizers.append(optimizer)
 
     def noise(self,stream,shape):return np.stack([r[stream].standard_normal(shape) for r in self.rng])
 
@@ -689,11 +696,16 @@ class LQLearner:
         self.mean[:]=mean
         return np.clip(a,-c.bound,c.bound)
 
-    def adam(self,g,actor=False):
-        c=self.cfg;sl=slice(14,16) if actor else slice(0,14);i=int(actor);self.t[i]+=1
+    @property
+    def t(self):
+        # Preserve the saved model/actor step counts in experiment snapshots.
+        return [optimizer.t for optimizer in self.optimizers]
+
+    def _step(self,g,actor=False):
+        sl=slice(14,16) if actor else slice(0,14)
         g=g[:,sl];norm=np.linalg.norm(g,axis=1);g*=np.minimum(1,20/(norm+1e-12))[:,None]
-        self.m[:,sl]=.9*self.m[:,sl]+.1*g;self.v[:,sl]=.999*self.v[:,sl]+.001*g*g
-        self.p[:,sl]-=c.lr*(self.m[:,sl]/(1-.9**self.t[i]))/(np.sqrt(self.v[:,sl]/(1-.999**self.t[i]))+1e-8)
+        self.optimizers[int(actor)].step({'p': self.p[:,sl]}, {'p': g},
+                                         np.ones(len(self.seeds), dtype=bool))
 
     def update(self,x,u,cost):
         cfg=self.cfg;M,B,H=u.shape
@@ -701,12 +713,12 @@ class LQLearner:
         for h in range(H):
             xp=x[:,:,h+1];up=self.prior(xp,self.noise(2,(B,)))
             targets[:,:,h]=cost[:,:,h]+cfg.gamma*np.maximum(values(self.target[:,:4],xp,up),values(self.target[:,4:],xp,up))
-        loss,g,z=model_loss_grad(self.p,x,u,cost,targets,cfg);self.adam(g)
+        loss,g,z=model_loss_grad(self.p,x,u,cost,targets,cfg);self._step(g)
         eps=self.noise(2,(B,H+1));zs=z
         probe=self.prior(zs[:,:,0],eps[:,:,0]);q=values(.5*(self.p[:,6:10]+self.p[:,10:14]),zs[:,:,0],probe)
         spread=np.maximum(np.percentile(q,95,axis=1)-np.percentile(q,5,axis=1),1.)
         self.scale=.99*self.scale+.01*spread
-        _,g=actor_loss_grad(self.p,zs,eps,self.scale,cfg);self.adam(g,actor=True)
+        _,g=actor_loss_grad(self.p,zs,eps,self.scale,cfg);self._step(g,actor=True)
         self.target=(1-cfg.tau)*self.target+cfg.tau*self.p[:,6:14]
         return loss
 

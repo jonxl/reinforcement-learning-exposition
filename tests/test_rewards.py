@@ -49,7 +49,7 @@ def test_logged_rewards_equal_actual_environment_rewards(monkeypatch, name):
 
 def test_three_algorithm_suite_persists_rewards_and_keeps_old_runs_readable(tmp_path):
     import json
-    import rollouts
+    from utils import rollouts
     from utils.benchmarks import run_suite, plot_suite_rewards
     root = run_suite(tmp_path / 'suite', count=1, seeds=1, steps=512,
                      algorithms=['ppo_linear', 'ppo', 'monte_carlo'])

@@ -3,8 +3,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 import torch
+from utils.optim import TorchAdam
 from utils import networks, envs
-from rollouts import merge_batches
+from utils.rollouts import merge_batches
 from algos import ppo, td_mpc2
 from algos.families import get_algorithm
 
@@ -38,9 +39,9 @@ def test_permutation_and_partition_preserve_seed_results(name):
 
 def test_masked_adam_resumes_without_changing_other_seeds():
     params = [torch.ones(2, 3, dtype=torch.float64, requires_grad=True)]
-    opt = networks.Adam(params, .01)
+    opt = TorchAdam(params, .01)
     single = [torch.ones(1, 3, dtype=torch.float64, requires_grad=True)]
-    reference = networks.Adam(single, .01)
+    reference = TorchAdam(single, .01)
     for mask in ([True, True], [True, False], [True, False], [True, True]):
         opt.step([torch.full((2, 3), .3, dtype=torch.float64)], torch.tensor(mask))
         if mask[1]:
@@ -95,7 +96,7 @@ def test_replay_does_not_cross_reused_episode_labels():
 
 
 def test_completed_batches_are_saved_before_a_later_failure(tmp_path, monkeypatch):
-    import rollouts
+    from utils import rollouts
     original = rollouts._run_chunk
     calls = 0
     def fail_second(*args):

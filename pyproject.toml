@@ -23,7 +23,8 @@ pythonpath = ["."]
 testpaths = ["tests"]
 
 # CUDA wheels on Windows and Linux; native PyPI wheels on macOS.
-# Execution still defaults to CPU; --gpu probes CUDA and falls back if unusable.
+# NVIDIA lock workflow. For hardware-selected CUDA/ROCm/CPU wheels use scripts/run.py.
+# CLI execution defaults to --auto; direct Python API calls default to CPU.
 [[tool.uv.index]]
 name = "pytorch-cuda"
 url = "https://download.pytorch.org/whl/cu132"
