@@ -3,7 +3,7 @@
 Classes share the runner contract; numerical backends retain their tested updates.
 Inheritance here does not assert that different variants have identical critics or
 optimizers. Each family lives in one module (``algos.ppo``, ``algos.td_mpc2``,
-``algos.monte_carlo``); a variant names its config and train function there.
+``algos.td3``, ``algos.monte_carlo``); a variant names its config and train function there.
 """
 from abc import ABC, abstractmethod
 from importlib import import_module
@@ -105,6 +105,29 @@ class TDMPC2NN(TDMPC2):
     presets = {'suite': {}, 'matched': {}}
 
 
+class TD3(Algorithm):
+    family = 'td3'
+    presets = {'suite': {}, 'matched': {}}
+
+
+class TD3LG(TD3):
+    name, variant, backend = 'td3-lg', 'lg', 'algos.td3'
+    config_name, train_name = 'LGConfig', 'train_lg'
+    label, color_slot = 'TD3-LG', 5
+    role = ('TD3 linear variant: deterministic linear actor and twin quadratic-feature critics; '
+            'replay, delayed updates and target smoothing. Matched defaults retain known critic '
+            'instability from warmup data; poor performance is part of the result.')
+
+
+class TD3NN(TD3):
+    name, variant, backend = 'td3-nn', 'nn', 'algos.td3'
+    config_name, train_name = 'NNConfig', 'train_nn'
+    devices = ('cpu', 'cuda')
+    label, color_slot = 'TD3-NN', 6
+    role = ('TD3 neural variant: deterministic 400-300 ReLU actor (bounded tanh output) '
+            'and twin neural critics; replay, delayed updates and target smoothing.')
+
+
 class MonteCarlo(Algorithm):
     family, name, backend = 'monte-carlo', 'monte_carlo', 'algos.monte_carlo'
     variant = 'tabular'
@@ -113,7 +136,7 @@ class MonteCarlo(Algorithm):
     presets = {'suite': dict(horizon=128), 'matched': {}}
 
 
-VARIANTS = {cls.name: cls for cls in (PPONN, PPOLG, TDMPC2LG, TDMPC2NN, MonteCarlo)}
+VARIANTS = {cls.name: cls for cls in (PPONN, PPOLG, TDMPC2LG, TDMPC2NN, TD3LG, TD3NN, MonteCarlo)}
 ALIASES = {'ppo': 'ppo-nn', 'ppo_linear': 'ppo-lg', 'ppo-lq': 'ppo-lg',
            'tdmpc2_lq': 'td-mpc2-lg', 'td-mpc2-lq': 'td-mpc2-lg'}
 

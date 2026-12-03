@@ -117,11 +117,11 @@ def cmd_run(args: argparse.Namespace) -> None:
 def cmd_report(args: argparse.Namespace) -> None:
     if len(args.runs) == 1 and (Path(args.runs[0]) / 'td' / 'result.json').exists():
         from utils.benchmarks import import_published
-        print(f'Published comparison report: {import_published(args.runs[0], args.out)}/index.html')
+        print(f'Published comparison report: {import_published(args.runs[0], args.out)}/benchmark.tex')
         return
     if len(args.runs) == 1 and (Path(args.runs[0]) / 'problems.json').exists():
         from utils.benchmarks import suite_report
-        print(f'Benchmark report: {suite_report(args.runs[0], args.out)}/index.html')
+        print(f'Benchmark report: {suite_report(args.runs[0], args.out)}/benchmark.tex')
         return
     out = Path(args.out) if args.out else rollouts.RESULTS_DIR / f"report_{datetime.now():%Y%m%d-%H%M%S}"
     _report([Path(d) for d in args.runs], out, args.delta)
@@ -156,7 +156,7 @@ def cmd_matched_lq(args):
     out = args.out or rollouts.RESULTS_DIR / f'matched_lq_{datetime.now():%Y%m%d-%H%M%S}'
     report = run_matched(out, args.algos, args.seeds, args.steps, args.checkpoints,
                          args.workers, args.master_seed, args.device, args.seed_batch_size, args.workers_per_gpu)
-    print(f'Benchmark report: {report}/index.html')
+    print(f'Benchmark report: {report}/benchmark.tex')
 
 
 def add_device_args(parser):
@@ -235,7 +235,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("suite", help="generate exact NLQR problems and benchmark neural PPO and Monte Carlo")
     p.add_argument("--algos", nargs="+", choices=sorted(rollouts.ALGO_CHOICES),
                    default=list(rollouts.DEFAULT_BENCHMARK_ALGOS),
-                   help="default: ppo-nn monte_carlo; add td-mpc2-nn or ppo-lg to compare variants")
+                   help="default: ppo-nn monte_carlo; add td-mpc2-nn, ppo-lg, td3-lg or td3-nn to compare variants")
     p.add_argument("--count", type=int, default=10)
     p.add_argument("--profile", choices=["moderate", "aggressive"], default="moderate")
     p.add_argument("--checkpoints", type=int, default=4)
