@@ -104,6 +104,7 @@ def checkpoint(step_of=lambda step: step):
                     evaluation_cost=costs,evaluation_observed=counts>0,
                     measured_evaluation_diverged=diverged,
                     training_failed=audit.first_failure>=0,
+                    scheduled_interactions=np.full(audit.count,step_of(step),dtype=np.int64),
                     active_interactions=audit.active_steps.copy()))
                 return value
             finally:

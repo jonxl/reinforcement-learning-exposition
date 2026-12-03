@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import textwrap
 import warnings
 from pathlib import Path
 
@@ -173,7 +174,7 @@ def problem_description(meta, save):
 
 def benchmark_diagnostics(runs, save, budget):
     """Additional comparisons from saved measurements; missing data stays explicit."""
-    from utils.graphs import plot_training_rewards, plot_gains, plot_bias_variance, plot_seed_metric
+    from utils.graphs import plot_training_rewards, plot_gains, plot_bias_variance, plot_seed_metric, plot_unstable_fraction
     missing = {c.name:[] for c,_,_ in runs}
     summary = {}
     fig,ax = plt.subplots(figsize=(7,4))
@@ -199,7 +200,7 @@ def benchmark_diagnostics(runs, save, budget):
     save(fig,'success_rates','Success rates at predeclared 1%, 5%, and 10% gap thresholds')
 
     for key,stem,caption in (
-        ('training_failed','training_failures','Training failures; permanently frozen seeds'),
+        ('training_failed','training_failures','Detected training failures (cumulative); evaluation divergence is reported separately'),
         ('measured_evaluation_diverged','evaluation_divergence','Evaluation divergence among observed evaluations; independent of training status')):
         fig,ax = plt.subplots(figsize=(7,4))
         plotted = False
@@ -247,6 +248,11 @@ def benchmark_diagnostics(runs, save, budget):
                 color=[color(c.name) for c,m in timed])
         ax.set(xlabel='Total run wall seconds (all batches, initialization, evaluation and scheduling)')
         save(fig,'run_wall_time','Actual total runtime; interpret with saved hardware and concurrency settings')
+
+    if any(c.unstable is not None for c,_,_ in runs):
+        fig,ax = plt.subplots(figsize=(7,4))
+        plot_unstable_fraction([c for c,_,_ in runs],ax)
+        save(fig,'instability','Saved policy-instability flags; legacy flags may include training failures')
 
     costs = [(c,a) for c,a,_ in runs if 'evaluation_cost' in a]
     if costs:
@@ -332,7 +338,8 @@ def problem_report(runs, out, problem_id=None):
     identity = problem_id or meta['problem']
     figures = []
     def save(fig, stem, caption):
-        fig.suptitle(f'{identity} | {caption}', fontsize=12)
+        fig.suptitle(textwrap.fill(f'{identity} | {caption}',
+                                  width=max(60,int(fig.get_figwidth()*11))), fontsize=12)
         fig.tight_layout(rect=(0, 0, 1, .94))
         for ext in ('png', 'pdf'):
             fig.savefig(out/f'{stem}.{ext}', bbox_inches='tight', dpi=150)

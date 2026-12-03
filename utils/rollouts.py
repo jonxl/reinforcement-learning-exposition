@@ -169,6 +169,7 @@ def _run_chunk(algo_name: str, problem_name: str, gamma: float, problem_params: 
     with telemetry.collect(chunk,problem,getattr(cfg,'device','cpu')) as audit:
         result = algo.train(problem,chunk,cfg)
         result.update(audit.export(result))
+        result.setdefault("precision", "float64")
     return result
 
 

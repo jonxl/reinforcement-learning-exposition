@@ -929,6 +929,7 @@ def score_gains(problem: Problem, K: np.ndarray, horizon: int = EVAL_HORIZON, *,
         if telemetry.enabled():
             sample = Env(problem,len(K)).evaluate(lambda x: -np.einsum("en,ejn->ej",x,K),min(horizon,64))
             sample['J'] = np.array([problem.cost(k) for k in K])
+            sample['diverged'] = ~np.isfinite(sample['J'])
             telemetry.observe(sample,seed_indices)
         return gaps, unstable
     ev = Env(problem, K.shape[0]).evaluate(lambda x: -np.einsum("en,ejn->ej", x, K), horizon)
