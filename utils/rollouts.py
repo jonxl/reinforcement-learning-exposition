@@ -37,7 +37,7 @@ from tempfile import NamedTemporaryFile
 import numpy as np
 import torch
 
-from utils import envs, seeds, gpu
+from utils import envs, seeds, gpu, telemetry
 from utils.learning_curves import LearningCurves
 from utils.progress import RunProgress, WorkerOutput, reporting
 from algos.families import VARIANTS, ALIASES, canonical_name, get_algorithm
@@ -165,7 +165,11 @@ def _run_chunk(algo_name: str, problem_name: str, gamma: float, problem_params: 
     torch.set_num_threads(1)
     algo = get_algo(algo_name)
     algo.validate_problem(problem_name)
-    return algo.train(envs.make_problem(problem_name, gamma, **problem_params), chunk, cfg)
+    problem = envs.make_problem(problem_name,gamma,**problem_params)
+    with telemetry.collect(chunk,problem,getattr(cfg,'device','cpu')) as audit:
+        result = algo.train(problem,chunk,cfg)
+        result.update(audit.export(result))
+    return result
 
 
 def _run_chunk_progress(algo_name, problem_name, gamma, problem_params, chunk, cfg, queue, batch):
@@ -269,6 +273,9 @@ def run(
                    gamma=gamma, master_seed=master_seed, provenance=source)
 
     def completed(index, result):
+        if 'checkpoint_clock_seconds' in result:
+            result['experiment_elapsed_seconds'] = result.pop('checkpoint_clock_seconds')-t0
+            result['seed_batch_index'] = np.full(len(chunks[index]),index,dtype=np.int64)
         save_batch(out_dir, index, chunks[index], result, context)
 
     print(f'{algo_name}: devices={devices}, workers={actual_workers}, seed batches={len(chunks)}', flush=True)
@@ -310,7 +317,8 @@ def run(
         "master_seed": master_seed,
         "workers": actual_workers,
         "execution": {"requested": device, "devices": devices,
-                      "seed_batch_size": max(map(len, chunks)), "batches": len(chunks)},
+                      "seed_batch_size": max(map(len, chunks)), "batches": len(chunks),
+                      "device_names": {d: torch.cuda.get_device_name(d) if d.startswith("cuda") else platform.processor() or platform.machine() for d in devices}},
         "wall_seconds": wall,
         "J_star": problem.J_star,
         "K_star": problem.K_star.reshape(-1).tolist(),

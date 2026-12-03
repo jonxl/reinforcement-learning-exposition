@@ -16,6 +16,7 @@ depend on which other seeds share the batch. The batch over seeds is for speed o
 """
 
 from __future__ import annotations
+from utils import telemetry
 
 from dataclasses import asdict, dataclass
 
@@ -106,6 +107,7 @@ def train(problem: envs.Problem, seeds: np.ndarray, cfg: Config) -> dict:
     rewards = RewardWindow(M)
     out = {k: [] for k in ("training_stage_reward", "training_reward_count", "steps", "gaps", "gains", "unstable", "visited_frac", "final_abs_state", "diverged")}
 
+    @telemetry.checkpoint(lambda episode: episode*T)
     def score(episode: int) -> None:
         reward, count = rewards.flush()
         out["training_stage_reward"].append(reward)
@@ -125,6 +127,7 @@ def train(problem: envs.Problem, seeds: np.ndarray, cfg: Config) -> dict:
     a_buf = np.empty((T, M), dtype=np.int64)
     r_buf = np.empty((T, M))
     for episode in range(1, n_episodes + 1):
+        telemetry.interactions(T,np.ones(M,dtype=bool))
         progress.update(seeds, (episode - 1) * T, n_episodes * T, f'episode {episode - 1}/{n_episodes}')
         # each seed's random numbers for this episode, from its own stream
         explore = np.empty((T, M), dtype=bool)
@@ -159,6 +162,7 @@ def train(problem: envs.Problem, seeds: np.ndarray, cfg: Config) -> dict:
         n = table.N[m_idx, s_up, a_up]
         table.Q[m_idx, s_up, a_up] += (g_up - table.Q[m_idx, s_up, a_up]) / n
 
+        telemetry.failure(episode*T,~np.isfinite(table.Q).all(axis=(1,2)),'nonfinite_table')
         if episode in checkpoint_eps:
             score(episode)
 

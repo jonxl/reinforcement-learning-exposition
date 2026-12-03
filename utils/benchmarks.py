@@ -7,6 +7,7 @@
 import csv
 import html
 import json
+import os
 import shutil
 import subprocess
 import warnings
@@ -21,6 +22,8 @@ from algos.families import VARIANTS, ALIASES, canonical_name, canonical_algorith
 from utils import envs
 from utils.envs import EnergyNLQRProblem, BoundedScalarLQR, generate_parameters, validate
 from utils.graphs import color, label, adaptive_y
+from utils.learning_curves import hoeffding_eps
+from utils.telemetry import SUCCESS_THRESHOLDS
 
 
 # ================================================================================================
@@ -57,6 +60,254 @@ def _axis(ax, values, xlabel, limits=None):
         ax.axhline(0, color='black', ls=':', lw=1)
     ax.text(.02, .02, 'Optimum: 0%' + (' (below view)' if lo > 0 else ''),
             transform=ax.transAxes, fontsize=8)
+
+
+def problem_description(meta, save):
+    """Reconstruct a saved exact problem; never invent parameters for legacy data."""
+    if meta['problem'] in ('lqr','lqr_bounded'):
+        p = envs.make_problem(meta['problem'],meta['gamma'],**meta.get('problem_params',{}))
+        if not np.isclose(p.J_star,meta['J_star'],rtol=1e-10,atol=1e-12):
+            return None
+        linear = p.base if isinstance(p,BoundedScalarLQR) else p
+        matrix = lambda a: r'\begin{pmatrix}'+r'\\'.join(
+            '&'.join(format(float(v),'.10g') for v in row) for row in np.atleast_2d(a))+r'\end{pmatrix}'
+        equations = [r'x_{t+1}=Ax_t+Bu_t,\quad \ell(x,u)=x^\top Qx+u^\top Ru',
+            'A='+matrix(linear.A)+r',\quad B='+matrix(linear.B),
+            'Q='+matrix(linear.Q)+r',\quad R='+matrix(linear.R),
+            r'\gamma='+str(p.gamma)+r',\quad x_0='+matrix(p.x0[:,None]),
+            r'P='+matrix(p.P)+r',\quad K='+matrix(p.K_star),
+            r'u_{\mathrm{ref}}(x)=-Kx,\quad J^*(x_0)=x_0^\top Px_0='+format(p.J_star,'.10g')]
+        explanation = 'The Riccati solution gives the optimal linear controller and quadratic value.'
+        if isinstance(p,BoundedScalarLQR):
+            equations += [r'|u|\leq '+str(p.action_bound)]
+            explanation = ('Applied actions are clipped to the stated bound. The Riccati controller is feasible '
+                'along the trajectory from this initial state, so J*(x0) is exact. '
+                'This does not assert that the constrained value is globally quadratic or that -Kx is globally feasible.')
+        data = {name:np.asarray(getattr(linear,name)).tolist() for name in ('A','B','Q','R')}
+        data.update(P=p.P.tolist(),K=p.K_star.tolist(),gamma=p.gamma,x0=p.x0.tolist(),J_star=p.J_star,
+                    action_bound=getattr(p,'action_bound',None))
+        return dict(parameters=data,x0=p.x0.tolist(),equations_latex=equations,
+            equations_text='x_next = A x + B u; cost = x^T Q x + u^T R u; u_ref = -K x\n'+json.dumps(data,indent=2),
+            explanation=explanation,diagnostics={})
+    if meta['problem'] != 'nlqr_energy':
+        return None
+    problem = EnergyNLQRProblem(gamma=meta['gamma'], **meta.get('problem_params', {}))
+    if not np.isclose(problem.J_star, meta['J_star'], rtol=1e-10, atol=1e-12):
+        return None  # Incomplete historical metadata cannot support an exact reconstruction.
+    p = problem
+    params = {key: getattr(p,key) for key in
+              ('p1','p2','beta','r','p','k','theta_base','alpha','kappa')}
+    fmt = lambda v: format(float(v), '.10g')
+    equations = [
+        r'P=\operatorname{diag}('+fmt(p.p1)+','+fmt(p.p2)+r'),\quad \gamma='+fmt(p.gamma)+r',\quad \beta='+fmt(p.beta)+r',\quad r='+fmt(p.r),
+        r'g(x)='+fmt(p.p)+r'\cos('+fmt(p.k)+r'x_1),\quad \theta(x)='+fmt(p.theta_base)+'+'+fmt(p.alpha)+r'\tanh('+fmt(p.kappa)+r'x_1x_2)',
+        r'D(x)=r+\gamma p_2g(x)^2,\quad M(x)=\operatorname{diag}\!\left(\gamma p_1,\frac{\gamma p_2r}{D(x)}\right)',
+        r'R(\theta)=\begin{pmatrix}\cos\theta&-\sin\theta\\\sin\theta&\cos\theta\end{pmatrix},\quad f(x)=M(x)^{-1/2}R(\theta(x))\sqrt{1-\beta}\,P^{1/2}x',
+        r'x_{t+1}=f(x_t)+\begin{pmatrix}0\\g(x_t)\end{pmatrix}u_t,\quad \ell(x,u)=\beta x^\top Px+ru^2,\quad u\in\mathbb{R}',
+        r'J(\pi;x)=\sum_{t=0}^{\infty}\gamma^t\ell(x_t,\pi(x_t)),\quad x_0=('+','.join(fmt(v) for v in p.x0)+r')^\top',
+        r'V^*(x)='+fmt(p.p1)+r'x_1^2+'+fmt(p.p2)+r'x_2^2,\quad u^*(x)=-\frac{\gamma p_2g(x)f_2(x)}{D(x)},\quad J^*='+fmt(p.J_star),
+        r'\ell(x,u)+\gamma V^*(f(x)+(0,g(x)u)^\top)-V^*(x)=D(x)(u-u^*(x))^2\geq0',
+    ]
+    grid = np.linspace(-2,2,81)
+    xx,yy = np.meshgrid(grid,grid)
+    states = np.column_stack((xx.ravel(),yy.ravel()))
+    policy = p.optimal_policy(states)[:,0].reshape(xx.shape)
+    linear = (-states@p.K_star.T)[:,0].reshape(xx.shape)
+    difference = policy-linear
+    path = [p.x0.copy()]
+    actions = []
+    for _ in range(40):
+        state = path[-1][None]
+        action = p.optimal_policy(state)
+        actions.append(float(action[0,0]))
+        path.append(p.dynamics(state,action)[0])
+    path = np.asarray(path)
+    fig, axes = plt.subplots(2,2,figsize=(10,8))
+    for ax,values,title in ((axes[0,0],policy,'Exact nonlinear optimal feedback u*(x)'),
+                            (axes[0,1],difference,'u*(x) minus local linear feedback')):
+        bound = max(float(np.abs(values).max()),1e-12)
+        mesh = ax.pcolormesh(xx,yy,values,cmap='coolwarm',vmin=-bound,vmax=bound,shading='auto')
+        fig.colorbar(mesh,ax=ax,label='Action')
+        ax.set(xlabel='x1',ylabel='x2',title=title)
+    ax = axes[1,0]
+    ax.contour(xx,yy,p.value(states).reshape(xx.shape),levels=12,colors='#898781',linewidths=.7)
+    ax.plot(path[:,0],path[:,1],'.-',color='black',label='Exact optimal trajectory')
+    ax.scatter(*p.x0,color='black',marker='s',label='Initial state')
+    ax.set(xlabel='x1',ylabel='x2',title='Known value contours and optimal trajectory')
+    ax.legend(fontsize=8)
+    ax = axes[1,1]
+    for values,style,name in ((path[:,0],'-','x1'),(path[:,1],'--','x2'),(actions,':','u*')):
+        ax.plot(values,style,color='black',label=name)
+    ax.set(xlabel='Time step',title='Exact optimal closed-loop response')
+    ax.legend(fontsize=8)
+    save(fig,'exact_problem','Nonlinear dynamics and exact solution; reference diagnostics, not learned policies')
+    checks = validate(p)
+    rho = float(max(abs(np.linalg.eigvals(p.linear.A))))
+    diagnostics = dict(grid_box=[-2,2],grid_points_per_axis=81,
+        policy_minus_linear_max_abs=float(np.abs(difference).max()),
+        policy_minus_linear_rms=float(np.sqrt(np.mean(difference**2))),
+        local_open_loop_spectral_radius=rho,
+        open_loop_value_contraction_bound=float((1-p.beta)/p.gamma*(1+p.gamma*p.p2*p.p**2/p.r)),
+        validation=checks)
+    explanation = ('These dynamics are constructed from the Bellman identity, not fitted to training outcomes. '
+        'The state-dependent rotation and cosine input gain produce nonlinear dynamics and feedback, '
+        'while the exact value remains quadratic. Since D(x) >= r > 0, the optimal action is unique at every state. '
+        'The identity and vanishing discounted value tail certify the infinite-horizon solution; '
+        'the reported residuals are numerical checks, not the proof. Different dynamics can share the same value function. '
+        'The local linear controller is only a comparison, not the global nonlinear solution. '
+        'Policy differences are measured on the stated grid, not a global nonlinearity guarantee.')
+    plain = (f'P = diag({fmt(p.p1)}, {fmt(p.p2)}); gamma = {fmt(p.gamma)}; beta = {fmt(p.beta)}; r = {fmt(p.r)}\n'
+        f'g(x) = {fmt(p.p)} cos({fmt(p.k)} x1)\n'
+        f'theta(x) = {fmt(p.theta_base)} + {fmt(p.alpha)} tanh({fmt(p.kappa)} x1 x2)\n'
+        'D(x) = r + gamma p2 g(x)^2; M(x) = diag(gamma p1, gamma p2 r / D(x))\n'
+        'R(theta) = [[cos(theta), -sin(theta)], [sin(theta), cos(theta)]]\n'
+        'f(x) = M(x)^(-1/2) R(theta(x)) sqrt(1-beta) P^(1/2) x\n'
+        'x_next = f(x) + [0, g(x) u]; cost = beta x^T P x + r u^2; u is unbounded\n'
+        f'x0 = {p.x0.tolist()}; J = sum_t gamma^t cost(x_t, u_t)\n'
+        f'V*(x) = {fmt(p.p1)} x1^2 + {fmt(p.p2)} x2^2; J* = {fmt(p.J_star)}\n'
+        'u*(x) = -gamma p2 g(x) f2(x) / D(x)\n'
+        'cost(x,u) + gamma V*(x_next) - V*(x) = D(x) (u-u*(x))^2 >= 0')
+    return dict(parameters=params,x0=p.x0.tolist(),equations_latex=equations,
+                equations_text=plain,explanation=explanation,diagnostics=diagnostics)
+
+
+def benchmark_diagnostics(runs, save, budget):
+    """Additional comparisons from saved measurements; missing data stays explicit."""
+    from utils.graphs import plot_training_rewards, plot_gains, plot_bias_variance, plot_seed_metric
+    missing = {c.name:[] for c,_,_ in runs}
+    summary = {}
+    fig,ax = plt.subplots(figsize=(7,4))
+    for c,arrays,meta in runs:
+        index = np.searchsorted(c.steps,budget,side='right')-1
+        values = c.gaps[:,index]
+        x = np.sort(values)
+        ax.step(np.r_[0,x,1],np.r_[0,np.arange(1,len(x)+1)/len(x),1],where='post',
+                color=color(c.name),label=label(c.name))
+        summary[c.name] = dict(comparison_step=int(c.steps[index]),comparison_mean_gap=float(values.mean()),
+            success_rates={str(t):float(np.mean(values <= t)) for t in SUCCESS_THRESHOLDS})
+    ax.set(xlim=(0,1),ylim=(0,1),xlabel='Optimality gap',ylabel='Fraction of seeds at or below gap')
+    ax.legend(fontsize=8)
+    save(fig,'final_gap_ecdf',f'Final-gap distribution at common budget {int(budget):,}; failures retained')
+
+    fig,axes = plt.subplots(len(SUCCESS_THRESHOLDS),1,figsize=(7,8),squeeze=False)
+    for ax,threshold in zip(axes.flat,SUCCESS_THRESHOLDS):
+        for c,_,_ in runs:
+            ax.plot(c.steps,np.mean(c.gaps<=threshold,axis=0),color=color(c.name),label=label(c.name))
+        ax.set(ylim=(0,1),xlabel='Training environment steps',ylabel='Fraction of seeds',
+               title=f'Gap <= {100*threshold:g}% at this checkpoint (not ever achieved)')
+        ax.legend(fontsize=8)
+    save(fig,'success_rates','Success rates at predeclared 1%, 5%, and 10% gap thresholds')
+
+    for key,stem,caption in (
+        ('training_failed','training_failures','Training failures; permanently frozen seeds'),
+        ('measured_evaluation_diverged','evaluation_divergence','Evaluation divergence among observed evaluations; independent of training status')):
+        fig,ax = plt.subplots(figsize=(7,4))
+        plotted = False
+        for c,a,m in runs:
+            values = a.get(key)
+            if values is None and key == 'training_failed' and c.name != 'monte_carlo':
+                values = a.get('diverged')
+            if values is None:
+                missing[c.name].append(stem)
+                continue
+            if key == 'measured_evaluation_diverged':
+                observed = a.get('evaluation_observed',np.ones_like(values,dtype=bool))
+                counts = observed.sum(0)
+                rates = np.divide((values&observed).sum(0),counts,out=np.full(len(c.steps),np.nan),where=counts>0)
+                legend = f'{label(c.name)} (final coverage {counts[-1]}/{c.n_seeds})'
+            else:
+                rates,legend = values.mean(0),label(c.name)
+            ax.plot(c.steps,rates,color=color(c.name),label=legend)
+            plotted = True
+        if plotted:
+            ax.set(xlabel='Training environment steps',ylabel='Fraction of seeds',ylim=(-.02,1.02))
+            ax.legend(fontsize=8)
+            save(fig,stem,caption)
+        else:
+            plt.close(fig)
+
+    fig,ax = plt.subplots(figsize=(7,4))
+    plotted = False
+    for c,a,m in runs:
+        if 'batch_elapsed_seconds' not in a:
+            missing[c.name].append('checkpoint_timing')
+            continue
+        ax.plot(a['batch_elapsed_seconds'].mean(0),c.mean(),color=color(c.name),label=label(c.name))
+        plotted = True
+    if plotted:
+        ax.set(xlabel='Mean seed-batch elapsed seconds (includes evaluation; excludes queueing)',ylabel='Mean optimality gap')
+        ax.legend(fontsize=8)
+        save(fig,'gap_vs_time','Learning versus measured batch time; not whole-experiment completion time')
+    else:
+        plt.close(fig)
+    timed = [(c,m) for c,_,m in runs if 'wall_seconds' in m]
+    if timed:
+        fig,ax = plt.subplots(figsize=(7,4))
+        ax.barh([label(c.name) for c,m in timed],[m['wall_seconds'] for c,m in timed],
+                color=[color(c.name) for c,m in timed])
+        ax.set(xlabel='Total run wall seconds (all batches, initialization, evaluation and scheduling)')
+        save(fig,'run_wall_time','Actual total runtime; interpret with saved hardware and concurrency settings')
+
+    costs = [(c,a) for c,a,_ in runs if 'evaluation_cost' in a]
+    if costs:
+        fig,ax = plt.subplots(figsize=(7,4))
+        for c,a in costs:
+            raw = a['evaluation_cost']
+            complete = np.isfinite(raw).all(0)
+            mean = np.full(len(c.steps),np.nan)
+            mean[complete] = raw[:,complete].mean(0)
+            ax.plot(c.steps,mean,color=color(c.name),label=label(c.name))
+        ax.axhline(runs[0][2]['J_star'],color='black',ls='--',label='Exact optimum')
+        ax.set(xlabel='Training environment steps',ylabel='Mean raw evaluation cost')
+        ax.legend(fontsize=8)
+        save(fig,'evaluation_cost','Raw mean cost; gaps indicate incomplete or nonfinite evaluations (no seeds discarded)')
+    for c,a,_ in runs:
+        if 'evaluation_cost' not in a:
+            missing[c.name].append('raw_evaluation_cost')
+
+    if any('training_stage_reward' in a for _,a,_ in runs):
+        fig,ax = plt.subplots(figsize=(7,4))
+        plot_training_rewards(runs,ax)
+        save(fig,'training_reward','Observed training reward per transition; diagnostic, not the common evaluation score')
+
+    for c,a,m in runs:
+        if c.gains is not None and m.get('K_star') is not None:
+            fig,ax = plt.subplots(figsize=(7,4))
+            plot_gains(c,m['K_star'],ax,optimal=m.get('curvature') is not None)
+            save(fig,f'{c.name}_gains',f'{label(c.name)}: learned/effective gains and their reference')
+            if m.get('curvature') is not None:
+                fig,ax = plt.subplots(figsize=(7,4))
+                plot_bias_variance(c,m['K_star'],m['curvature'],ax)
+                save(fig,f'{c.name}_bias_variance',f'{label(c.name)}: local bias-variance approximation, where supported')
+        if 'final_abs_state' in a:
+            fig,ax = plt.subplots(figsize=(7,4))
+            plot_seed_metric(c.steps,a['final_abs_state'],c.name,'Terminal state','Absolute final state',ax)
+            save(fig,f'{c.name}_terminal_state',f'{label(c.name)}: final-state median and interquartile range')
+        if 'trajectory_states' not in a:
+            missing[c.name].append('learned_trajectories')
+            continue
+        available = np.flatnonzero(a['trajectory_checkpoint']>=0)
+        if not len(available):
+            missing[c.name].append('learned_trajectories')
+            continue
+        ordered = available[np.argsort(a['seeds'][available])]
+        chosen = list(dict.fromkeys([int(ordered[0]),int(ordered[np.argmin(c.gaps[ordered,-1])]),
+                                    int(ordered[np.argmax(c.gaps[ordered,-1])])]))
+        summary[c.name]['trajectory_seeds'] = [int(a['seeds'][j]) for j in chosen]
+        for page,start in enumerate(range(0,len(chosen),2),1):
+            selected = chosen[start:start+2]
+            fig,axes = plt.subplots(len(selected),2,figsize=(8,3*len(selected)),squeeze=False)
+            for row,j in enumerate(selected):
+                for ax,data,prefix in ((axes[row,0],a['trajectory_states'][j],'x'),
+                                       (axes[row,1],a['trajectory_actions'][j],'u')):
+                    for k in range(data.shape[-1]):
+                        ax.plot(data[:,k],color=color(c.name),ls=['-','--',':','-.'][k%4],label=f'{prefix}{k+1}')
+                    ax.set(xlabel='Evaluation time step',title=f'Seed {a["seeds"][j]}; checkpoint {a["trajectory_checkpoint"][j]:,}')
+                    ax.legend(fontsize=8)
+            save(fig,f'{c.name}_trajectories_{page:02d}',
+                 f'{label(c.name)}: smallest-ID / lowest-gap / highest-gap seeds; latest recorded policy, first planner stream')
+    return dict(common_budget=int(budget),success_thresholds=list(SUCCESS_THRESHOLDS),
+                algorithms=summary,unavailable={name:items for name,items in missing.items() if items})
 
 
 def problem_report(runs, out, problem_id=None):
@@ -103,30 +354,40 @@ def problem_report(runs, out, problem_id=None):
     ax.legend(fontsize=8)
     save(fig, 'single_seed', 'One predetermined seed per algorithm')
 
-    fig, axes = plt.subplots(len(runs), 1, figsize=(9, 3*len(runs)), squeeze=False)
-    for ax, (c, _, _) in zip(axes.flat, runs):
+    for index, (c, _, _) in enumerate(runs):
+        if index % 2 == 0:
+            panels = min(2,len(runs)-index)
+            fig, axes = plt.subplots(panels,1,figsize=(7,3*panels),squeeze=False)
+        ax = axes.flat[index % 2]
         for gap in c.gaps:
             ax.plot(c.steps, gap, color=color(c.name), alpha=.2, lw=.8)
         ax.plot(c.steps, c.mean(), color=color(c.name), lw=2.5, label='Mean learning curve')
         _axis(ax, all_gaps, 'Training environment steps', limits)
         ax.set_title(f'{label(c.name)} | {c.n_seeds} seeds; thin: individual runs; thick: mean')
-    save(fig, 'seeds_and_mean', 'All training seeds and their mean learning curves')
+        if index % 2 == 1 or index == len(runs)-1:
+            stem = 'seeds_and_mean' if len(runs) <= 2 else f'seeds_and_mean_{index//2+1:02d}'
+            save(fig, stem, 'All training seeds and their mean learning curves')
 
     fig, ax = plt.subplots(figsize=(9, 4.5))
     for c, _, _ in runs:
+        ax.fill_between(c.steps, np.clip(c.mean()-c.standard_error(),0,1),
+                        np.clip(c.mean()+c.standard_error(),0,1), color=color(c.name),alpha=.15)
         ax.plot(c.steps, c.mean(), marker='.', color=color(c.name),
                 label=f'{label(c.name)} | final {100*c.mean()[-1]:.2f}%')
     _axis(ax, all_gaps, 'Training environment steps', limits)
     ax.legend(fontsize=8)
-    save(fig, 'mean_learning_curve', 'Mean learning curves; same scale as individual runs')
+    save(fig, 'mean_learning_curve', 'Mean learning curves with +/- one standard error (not a confidence interval)')
 
     # One common training budget; latest available checkpoint at or before it.
     budget = min(c.steps[-1] for c, _, _ in runs)
     if budget < max(c.steps[0] for c, _, _ in runs):
         raise ValueError('Algorithms have no overlapping training budgets')
-    fig, axes = plt.subplots(len(runs), 1, figsize=(9, 3*len(runs)), squeeze=False)
     statistics = {}
-    for ax, (c, arrays, m) in zip(axes.flat, runs):
+    for index, (c, arrays, m) in enumerate(runs):
+        if index % 2 == 0:
+            panels = min(2,len(runs)-index)
+            fig, axes = plt.subplots(panels,1,figsize=(7,3*panels),squeeze=False)
+        ax = axes.flat[index % 2]
         checkpoint = int(np.searchsorted(c.steps, budget, side='right')-1)
         order = np.argsort(arrays['seeds'])
         values = c.gaps[order, checkpoint]
@@ -138,8 +399,14 @@ def problem_report(runs, out, problem_id=None):
         for path in paths:
             ax.plot(counts, path, color=color(c.name), alpha=.15, lw=.8)
         ax.plot(counts, running, marker='.', color=color(c.name), lw=2)
-        ax.axhline(values.mean(), color='black', ls='--', label='Full-sample mean (not known expectation)')
-        _axis(ax, paths, 'Number of training seeds included')
+        eps = np.array([hoeffding_eps(int(n), .05) for n in counts])
+        lower, upper = np.clip(running-eps,0,1), np.clip(running+eps,0,1)
+        ax.fill_between(counts,lower,upper,color=color(c.name),alpha=.12,
+                        label='95% pointwise Hoeffding interval')
+        ax.plot(counts,lower,color=color(c.name),ls=':',lw=.9)
+        ax.plot(counts,upper,color=color(c.name),ls=':',lw=.9)
+        ax.axhline(values.mean(), color=color(c.name), ls='--', label='Full-sample mean (not known expectation)')
+        _axis(ax, np.r_[paths.ravel(),lower,upper], 'Number of training seeds included')
         ax.xaxis.set_major_locator(MaxNLocator(integer=True))
         ax.set_title(f'{label(c.name)} | fixed checkpoint: {int(c.steps[checkpoint]):,} steps')
         ax.legend(fontsize=8)
@@ -149,44 +416,64 @@ def problem_report(runs, out, problem_id=None):
             final_gap_one_fraction=float(np.mean(c.gaps[:, -1] >= 1)),
             averaging_checkpoint=int(c.steps[checkpoint]), running_mean=running.tolist(),
             training_config=m.get('config', {}), seeds=[int(s) for s in arrays['seeds']])
-    save(fig, 'seed_averaging', 'Averaging at a fixed training checkpoint')
+        if index % 2 == 1 or index == len(runs)-1:
+            stem = 'seed_averaging' if len(runs) <= 2 else f'seed_averaging_{index//2+1:02d}'
+            save(fig, stem, 'Averaging at a fixed training checkpoint')
+    diagnostics = benchmark_diagnostics(runs,save,budget)
     report = dict(schema_version=1, problem_id=identity, problem=meta['problem'],
         problem_params=meta.get('problem_params', {}), gamma=meta['gamma'], J_star=meta['J_star'],
         training_y_limits=list(limits), algorithms=statistics, figures=figures,
         interpretation='Seed averaging illustrates finite-sample behavior, not proof of convergence. '
         'Permutations reuse the same seeds and all end at the same empirical mean. '
-        'Problems are never pooled. Gap one includes failed evaluations.')
+        'Problems are never pooled. Gap one includes failed evaluations. '
+        'Hoeffding intervals assume independent training seeds and gaps in [0,1]: '
+        'epsilon(n,delta)=sqrt(log(2/delta)/(2n)), delta=0.05. '
+        'Coverage is pointwise for a fixed sample size and checkpoint, not simultaneous across curves or seed counts.')
+    report['diagnostics'] = diagnostics
+    report['algorithm_colors'] = {name: color(name) for name in names}
     report['run_metadata'] = {c.name: m for c, _, m in runs}
     report['algorithm_roles'] = {c.name: ALGORITHM_ROLES.get(c.name, 'Additional configured algorithm.')
                                for c, _, _ in runs}
     (out/'report.json').write_text(json.dumps(report, indent=2))
     intro = f"Fixed problem: {identity}; gamma={meta['gamma']}; exact optimal cost J*={meta['J_star']:.6g}."
+    if meta.get('benchmark_profile'):
+        intro += f" Saved benchmark profile: {meta['benchmark_profile']}."
+        if meta['benchmark_profile'] == 'moderate':
+            intro += ' These generated NLQR instances have an analytic open-loop contraction guarantee.'
+        elif meta['benchmark_profile'] == 'aggressive':
+            intro += ' These generated NLQR instances use stronger coupling and locally unstable open-loop dynamics.'
     if meta.get('problem_specification'):
         spec = meta['problem_specification']
         intro += (f" Applied actions are clipped to +/-{spec['action_bound']}; "
                   f"x0={spec['x0']}. Scores include an omitted-cost bound <= {spec['tail_tolerance']}. "
                   'The optimal reference is valid from this initial state.')
     body = f'<h1>{html.escape(identity)}</h1><p>{html.escape(intro)}</p>'
-    body += '<pre>'+html.escape(json.dumps(report['problem_params'], indent=2))+'</pre>'
     body += '<p>'+html.escape(report['interpretation'])+'</p>'
-    roles = ' '.join(report['algorithm_roles'].values())
-    roles += (' Linear and neural PPO differ in actor, critic, and implementation; '
-              'this is not an isolated actor-architecture comparison. '
-              'PPO optimality gaps evaluate deterministic mean controllers; Gaussian action noise is used during PPO training. '
-              'TD-MPC2-LQ deployment retains planner randomness; its reported gap is conditional on the fixed evaluation streams.')
-    body += '<p>'+html.escape(roles)+'</p>'
     latex = [r'\section{'+tex_escape(identity)+'}', tex_escape(intro),
-             tex_escape(report['interpretation']), tex_escape(roles), r'\begin{verbatim}',
-             json.dumps(report['problem_params'], indent=2), r'\end{verbatim}']
+             tex_escape(report['interpretation'])]
+    if diagnostics['unavailable']:
+        note = 'Unavailable saved diagnostics: '+ '; '.join(label(name)+': '+', '.join(items)
+            for name,items in diagnostics['unavailable'].items())+'.'
+        body += '<p>'+html.escape(note)+'</p>'
+        latex += [r'\par '+tex_escape(note)]
+    if meta['problem'] == 'nlqr_energy':
+        notes = Path(__file__).resolve().parents[1]/'notes/nonlinear-problems/nonlinear-problems.pdf'
+        relative = Path(os.path.relpath(notes,out)).as_posix()
+        note = ('Construction and moderate seed-0 examples: nonlinear problem notes. '
+                'Exact parameters for this run remain in the saved metadata.')
+        body += '<p><a href="'+html.escape(relative,quote=True)+'">Nonlinear problem notes</a>. '+html.escape(note)+'</p>'
+        latex += [r'\href{'+notes.as_uri()+r'}{Nonlinear problem notes}. '+tex_escape(note)]
     body += '<table><tr><th>Algorithm</th><th>Seeds</th><th>Final mean gap</th><th>SD</th><th>Gap-one fraction</th></tr>'
-    latex += [r'\begin{tabular}{lrrrr} Algorithm & Seeds & Mean gap & SD & Gap-one fraction \\ \hline']
+    latex += [r'\par\medskip\begin{center}\small\begin{tabular}{lrrrr} Algorithm & Seeds & Mean gap & SD & Gap-one fraction \\ \hline']
     for name, stat in statistics.items():
         vals = [label(name), str(stat['n_seeds'])]+[f"{100*stat[k]:.2f}%" for k in
                     ('final_mean_gap', 'final_std_gap', 'final_gap_one_fraction')]
-        body += '<tr>'+''.join('<td>'+html.escape(v)+'</td>' for v in vals)+'</tr>'
-        latex += [' & '.join(tex_escape(v) for v in vals)+r' \\']
+        body += '<tr><td><span style="color:'+color(name)+'">&#9632;</span> '+html.escape(vals[0])+'</td>'
+        body += ''.join('<td>'+html.escape(v)+'</td>' for v in vals[1:])+'</tr>'
+        latex += [r'\textcolor[HTML]{'+color(name)[1:]+r'}{\rule{1ex}{1ex}} '+
+                  ' & '.join(tex_escape(v) for v in vals)+r' \\']
     body += '</table>'
-    latex += [r'\end{tabular}']
+    latex += [r'\end{tabular}\end{center}']
     for f in figures:
         body += f'<h2>{html.escape(f["caption"])}</h2><img src="{f["stem"]}.png" style="max-width:100%">'
         latex += [r'\begin{figure}[p]\centering',
@@ -197,6 +484,68 @@ def problem_report(runs, out, problem_id=None):
     (out/'index.html').write_text('<!doctype html><meta charset="utf-8"><title>'+html.escape(identity)+'</title>'+body)
     (out/'report.tex').write_text('\n'.join(latex))
     return report
+
+
+def suite_overview(reports, out):
+    """Keep problem rows distinct; summarize algorithms with equal problem weights."""
+    groups = {}
+    for report in reports:
+        if 'diagnostics' not in report:
+            continue
+        identity = report['problem_id']
+        group = identity.rsplit('/',1)[-1] if '/' in identity else 'all'
+        groups.setdefault(group,[]).append(report)
+    figures, summaries = [], {}
+    for group,rows in groups.items():
+        names = list(dict.fromkeys(name for r in rows for name in r['diagnostics']['algorithms']))
+        values = np.full((len(rows),len(names)),np.nan)
+        for i,r in enumerate(rows):
+            for j,name in enumerate(names):
+                stat = r['diagnostics']['algorithms'].get(name)
+                if stat:
+                    values[i,j] = stat['comparison_mean_gap']
+        complete = np.isfinite(values).all(0)
+        macro = np.where(complete,np.mean(values,axis=0),np.nan)
+        # Missing algorithms stay missing; no comparisons over different problem subsets.
+        display = np.vstack([values,macro])
+        fig,ax = plt.subplots(figsize=(max(7,len(names)*1.4),max(4,len(rows)*.45+2)))
+        mesh = ax.imshow(np.ma.masked_invalid(display),vmin=0,vmax=1,cmap='viridis',aspect='auto')
+        ax.set_xticks(np.arange(len(names)),[label(name) for name in names],rotation=30,ha='right')
+        for tick,name in zip(ax.get_xticklabels(),names):
+            tick.set_color(color(name))
+        ax.set_yticks(np.arange(len(rows)+1),[r['problem_id'].split('/')[0] for r in rows]+['Equal-problem mean'])
+        for i in range(display.shape[0]):
+            for j in range(display.shape[1]):
+                value = display[i,j]
+                ax.text(j,i,'N/A' if not np.isfinite(value) else f'{100*value:.1f}%',
+                        ha='center',va='center',color='white' if not np.isfinite(value) or value<.5 else 'black',fontsize=8)
+        fig.colorbar(mesh,ax=ax,label='Mean optimality gap (lower is better)')
+        caption = f'{group.upper()}: performance by problem; final row weights each problem equally'
+        ax.set_title(caption,fontsize=10)
+        fig.tight_layout()
+        stem = f'problem_comparison_{group}'
+        for ext in ('pdf','png'):
+            fig.savefig(out/f'{stem}.{ext}',bbox_inches='tight',dpi=150)
+        plt.close(fig)
+        figures.append(dict(stem=stem,caption=caption))
+        summaries[group] = dict(algorithms=names,problem_ids=[r['problem_id'] for r in rows],
+            problem_budgets=[r['diagnostics']['common_budget'] for r in rows],
+            mean_gaps=[[float(v) if np.isfinite(v) else None for v in row] for row in values],
+            equal_problem_mean=[float(v) if np.isfinite(v) else None for v in macro],
+            aggregation='Equal weight per problem; aggregate absent unless algorithm has all problems')
+    (out/'overview.json').write_text(json.dumps(summaries,indent=2))
+    latex = []
+    if figures:
+        latex += [r'\section{Across-problem comparison}',
+                  'Each row uses its common recorded training budget. Problems receive equal weight; seeds are not pooled.']
+        for f in figures:
+            latex += [r'\begin{figure}[p]\centering',
+                      r'\includegraphics[width=\textwidth,height=.82\textheight,keepaspectratio]{'+
+                      (out/(f['stem']+'.pdf')).resolve().as_posix()+'}',
+                      r'\caption{'+tex_escape(f['caption'])+'}',r'\end{figure}']
+        latex += [r'\clearpage']
+    (out/'overview.tex').write_text('\n'.join(latex))
+    return figures
 
 
 def suite_report(root, out=None, grouped=False):
@@ -211,30 +560,35 @@ def suite_report(root, out=None, grouped=False):
         runs = []
         for name in manifest['algorithms']:
             arrays, meta = rollouts.load(root/case['id']/name)
+            meta = dict(meta,benchmark_profile=manifest.get('profile'))
             runs.append((rollouts.to_curves(arrays, meta), arrays, meta))
         groups = [('all', runs)]
         if grouped:
             groups = [(variant, [run for name, run in zip(manifest['algorithms'], runs)
                                   if get_algorithm(name).variant == variant or name == 'monte_carlo'])
-                      for variant in ('lg', 'nn')] + groups
+                      for variant in ('lg', 'nn')
+                      if any(get_algorithm(name).variant == variant for name in manifest['algorithms'])] + groups
         for group, selected in groups:
             identity = f"{case['id']}/{group}" if grouped else case['id']
             reports.append(problem_report(selected, out/identity, identity))
+    overview = suite_overview(reports,out)
     (out/'index.html').write_text('<!doctype html><meta charset="utf-8"><h1>Fixed-problem benchmark</h1>'
+        + ''.join('<h2>'+html.escape(f['caption'])+'</h2><img style="max-width:100%" src="'+f['stem']+'.png">' for f in overview)+
         '<p>Each problem has its own exact reference. Training seeds are averaged within each problem.</p><ul>'+
         ''.join(f'<li><a href="{html.escape(r["problem_id"])}/index.html">{html.escape(r["problem_id"])}'
                 f' ({html.escape(r["problem"])})</a></li>' for r in reports)+'</ul>')
     (out/'benchmark.tex').write_text('\n'.join([
-        r'\documentclass{article}\usepackage[margin=1in]{geometry}\usepackage{graphicx}',
+        r'\documentclass{article}\usepackage[margin=1in]{geometry}\usepackage{graphicx}\usepackage{amsmath}\usepackage{amssymb}\usepackage{xcolor}',
         r'\usepackage[colorlinks=true]{hyperref}\usepackage{bookmark}\begin{document}',
         r'\tableofcontents\clearpage']+
+        ([r'\input{'+(out/'overview.tex').resolve().as_posix()+'}'] if overview else [])+
         [r'\input{'+(out/r['problem_id']/'report.tex').resolve().as_posix()+'}' for r in reports]+
         [r'\end{document}']))
     (out/'manifest.json').write_text(json.dumps(dict(source=str(root.resolve()),
         generator_seed=manifest.get('generator_seed'), profile=manifest.get('profile'),
         fixed_problems=manifest['cases'],
         problem_ids=[r['problem_id'] for r in reports], algorithms=manifest['algorithms'],
-        grouped=grouped), indent=2))
+        grouped=grouped,overview_figures=overview), indent=2))
     pdf = compile_report(out)
     if pdf is not None:
         print(f'PDF report: {pdf}', flush=True)
@@ -252,12 +606,14 @@ def comparison_report(roots, out):
         destination = suite_report(root, out/root.name, grouped=True)
         info = json.loads((destination/'manifest.json').read_text())
         sections.append(r'\part{'+tex_escape(root.name)+'}')
+        if info.get('overview_figures'):
+            sections.append(r'\input{'+(destination/'overview.tex').resolve().as_posix()+'}')
         sections.extend(r'\input{'+(destination/identity/'report.tex').resolve().as_posix()+'}'
                         for identity in info['problem_ids'])
         links.append(f'<li><a href="{html.escape(root.name)}/index.html">{html.escape(root.name)}</a></li>')
         sources.append(info)
     (out/'benchmark.tex').write_text('\n'.join([
-        r'\documentclass{article}\usepackage[margin=1in]{geometry}\usepackage{graphicx}',
+        r'\documentclass{article}\usepackage[margin=1in]{geometry}\usepackage{graphicx}\usepackage{amsmath}\usepackage{amssymb}\usepackage{xcolor}',
         r'\usepackage[colorlinks=true]{hyperref}\usepackage{bookmark}\begin{document}',
         r'\tableofcontents\clearpage', *sections, r'\end{document}']))
     (out/'index.html').write_text('<!doctype html><meta charset="utf-8"><h1>Algorithm comparisons</h1><ul>'
@@ -321,6 +677,7 @@ def run_suite(out, count=10, seeds=2, steps=4096, workers=1, generator_seed=0,
     manifest = dict(generator_seed=generator_seed, master_seed=master_seed, gamma=gamma,
                     count=count, seeds=seeds, steps_per_seed=steps, workers=workers, algorithms=list(algorithms),
                     profile=profile, training_profile=training_profile, checkpoints=checkpoints,
+                    analysis_protocol=dict(success_thresholds=list(SUCCESS_THRESHOLDS),failure_penalty_gap=1.,problem_weights="equal"),
                     purpose="Pilot learning curves; no convergence or confidence claim", Sigma=[[0, 0], [0, 0]],
                     cases=[])
     for name, kind, params in cases:
@@ -608,12 +965,11 @@ def run_matched(out, algorithms=ALGORITHMS, seeds=3, steps=10000, checkpoints=5,
     for algorithm in algorithms:
         get_algorithm(algorithm).validate_problem('lqr_bounded')
         get_algorithm(algorithm).configuration('matched', steps, checkpoints)
-    if 'td-mpc2-lg' in algorithms:
-        import numba  # noqa: F401  TD-MPC2-LG needs the optional 'lq' extra; fail before training
     out = Path(out)
     out.mkdir(parents=True, exist_ok=False)
     info = manifest(algorithms)
-    info.update(seeds=seeds, steps_per_seed=steps, master_seed=master_seed, checkpoints=checkpoints)
+    info.update(seeds=seeds, steps_per_seed=steps, master_seed=master_seed, checkpoints=checkpoints,
+                analysis_protocol=dict(success_thresholds=list(SUCCESS_THRESHOLDS),failure_penalty_gap=1.,problem_weights='equal'))
     (out/'problems.json').write_text(json.dumps(info, indent=2))
     for algorithm in algorithms:
         config = get_algorithm(algorithm).configuration('matched', steps, checkpoints)

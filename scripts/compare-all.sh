@@ -30,11 +30,11 @@ if [[ "$mode" == --steps ]]; then
     python scripts/run.py matched-lq "${controls[@]}" \
         --algos monte_carlo ppo-lg td3-lg td-mpc2-lg ppo-nn td3-nn td-mpc2-nn \
         --out "$root/lqr"
-    # TD-MPC2-LG supports only bounded scalar LQR; it cannot run these NLQRs.
+    # Experiment scope: NN variants on NLQR; structured variants on LQR only.
     # Matched presets give the same per-algorithm settings across problem sets
     # and divide 1,000,000 exactly. No extra linear reference is trained here.
     python scripts/run.py suite "${controls[@]}" \
-        --algos monte_carlo ppo-lg td3-lg ppo-nn td3-nn td-mpc2-nn \
+        --algos monte_carlo ppo-nn td3-nn td-mpc2-nn \
         --count 10 --generator-seed 0 --profile moderate --gamma .99 \
         --training-profile matched --no-lqr-reference --out "$root/nlqr"
 fi

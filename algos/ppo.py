@@ -10,6 +10,7 @@ All share ``_train``: rollouts with per-seed noise, GAE, minibatch epochs, check
 Seeds sit on a leading batch axis and never mix (``utils.networks``, ``utils.seeds``).
 """
 from __future__ import annotations
+from utils import telemetry
 
 from dataclasses import dataclass, asdict
 
@@ -194,7 +195,7 @@ class LinearActorCritic:
             elif action_bound is not None:
                 raise ValueError('Bounded policies need an explicit deployed-policy evaluator')
         elif alive.any():
-            gaps[alive], unstable[alive] = envs.score_gains(problem, gains[alive], self.cfg.eval_horizon)
+            gaps[alive], unstable[alive] = envs.score_gains(problem, gains[alive], self.cfg.eval_horizon, seed_indices=np.flatnonzero(alive))
         return dict(gaps=gaps, unstable=unstable, gains=gains.reshape(len(alive), -1).copy())
 
 
@@ -282,6 +283,7 @@ def _train(problem, seeds, cfg, component, *, action_bound=None, evaluator=None,
     if model.final_state_metric:
         out['final_abs_state'] = []
 
+    @telemetry.checkpoint(lambda it: it*N)
     def score(it):
         progress.update(seeds, it * N, n_iters * N, f'iteration {it}/{n_iters}', 'evaluating')
         if not historical:
@@ -300,6 +302,7 @@ def _train(problem, seeds, cfg, component, *, action_bound=None, evaluator=None,
     score(0)
     for it in range(1, n_iters + 1):
         progress.update(seeds, (it - 1) * N, n_iters * N, f'iteration {it - 1}/{n_iters}')
+        telemetry.interactions(N,alive)
         # 1. rollout with the current policy (theta_old); each seed's noise from its own stream
         noise = np.stack([g.standard_normal((T, E, m)) for g in rngs], axis=1)  # (T, M, E, m)
         X = np.empty((T + 1, M, E, n))
@@ -317,6 +320,7 @@ def _train(problem, seeds, cfg, component, *, action_bound=None, evaluator=None,
         logp_old = (-0.5 * noise**2 - model.log_sigma()[None, :, None, :] - 0.5 * LOG_2PI).sum(axis=-1)
 
         bad = ~np.isfinite(X).all(axis=(0, 2, 3)) | (np.abs(X).max(axis=(0, 2, 3)) > envs.BLOWUP)
+        telemetry.failure(it*N,bad,'nonfinite_or_blowup_rollout')
         alive &= ~bad
         rewards.add(Rw, failed=~alive)
         if not alive.any():
