@@ -41,11 +41,17 @@ Use an explicit report directory to keep a separate generated version:
 uv run main.py report results/all_algorithms --out results/report_draft
 ```
 
-## Compile the LaTeX draft
+## LaTeX and PDF output
 
 Install `latexmk` and a TeX distribution providing `pdflatex`, including the
 `geometry`, `graphicx`, `hyperref`, and `bookmark` packages. From the repository
-root, in a Unix-like environment with Bash, `realpath`, and `flock`:
+root, the report pipeline automatically compiles `benchmark.tex` into
+`benchmark.pdf`, keeping build files and `build.log` in `.build/report/`.
+If the TeX tools are missing, it keeps the `.tex` sources and HTML and prints
+a warning. Compilation errors retain the sources and point to the build log;
+rebuild with `main.py report` after fixing the error, without retraining.
+
+For a manual rebuild in a Unix-like environment with Bash, `realpath`, and `flock`:
 
 ```sh
 bash scripts/build-latex.sh results/all_algorithms/benchmark_report/benchmark.tex
@@ -54,7 +60,7 @@ bash scripts/build-latex.sh results/all_algorithms/benchmark_report/benchmark.te
 The helper runs the required LaTeX passes, stores intermediate files in
 `benchmark_report/.build/manual/`, and publishes the completed
 `benchmark_report/benchmark.pdf`. It keeps manual builds separate from the
-editor's continuous compiler. PDF compilation is a separate step from `report`.
+editor's continuous compiler. The `report` command also compiles the PDF automatically.
 
 For a portable draft, keep the LaTeX sources and their figures together and change
 absolute includes to relative paths. The generator writes absolute paths to

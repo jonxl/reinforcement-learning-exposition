@@ -43,11 +43,39 @@ generating a report. Rebuild figures later with `report`, passing the printed ru
 directory. Runs combined in one report must have the same problem, parameters,
 and discount.
 
+## Single-seed reports by representation
+
+```sh
+bash scripts/report-variants.sh
+```
+
+This runs structured variants (`ppo-lg`, `td3-lg`, `td-mpc2-lg`), then neural
+variants (`ppo-nn`, `td3-nn`, `td-mpc2-nn`), with Monte Carlo in both reports.
+Each uses one seed, the same bounded LQR problem, and 10,000 interactions.
+Open `structured/benchmark_report/benchmark.pdf` and
+`neural/benchmark_report/benchmark.pdf` in the printed output directory.
+LaTeX sources (`benchmark.tex`) and HTML are also saved. PDF compilation
+requires `latexmk` and `pdflatex`; without them the sources remain available.
+These are single trajectories, not estimates of variation across seeds.
+
+Optional arguments set a fresh output directory, steps (a multiple of 2,000),
+and neural execution device:
+
+```sh
+bash scripts/report-variants.sh results/variants_long 1000000 --gpu
+```
+
+Algorithm families live in `algos/ppo.py`, `algos/td3.py`, and
+`algos/td_mpc2.py`, each exposing `LGConfig`/`train_lg` and
+`NNConfig`/`train_nn`. Monte Carlo lives in `algos/monte_carlo.py`.
+TD3-LG retains its matched defaults and their known critic instability;
+its report description records that limitation.
+
 ## All algorithms on one matched problem
 
 ```sh
 uv run --extra lq main.py matched-lq \
-  --algos monte_carlo ppo-nn ppo-lg td-mpc2-nn td-mpc2-lg \
+  --algos monte_carlo ppo-nn ppo-lg td-mpc2-nn td-mpc2-lg td3-lg td3-nn \
   --seeds 40 --steps 1000000 --checkpoints 20 \
   --workers 4 --master-seed 0 \
   --out results/all_algorithms
@@ -59,10 +87,10 @@ The exact LQR optimum is attainable from this initial state under those bounds.
 Methods receive the same physical interaction budget per seed, although their
 optimizer work, resets, and planning costs differ.
 
-The full command uses 200 million training interactions plus evaluation. Try
+The full command uses 280 million training interactions plus evaluation. Try
 `--seeds 3 --steps 10000 --checkpoints 5 --out results/all_algorithms_trial`
 first for a smaller experiment. Matched budgets must be positive multiples
-of 2,000. Structured TD-MPC2 starts with 2,500 warmup interactions.
+of 2,000. Structured TD-MPC2 and TD3-LG start with 2,500 warmup interactions.
 
 The command automatically creates an HTML and LaTeX report under
 `results/all_algorithms/benchmark_report/`.
@@ -102,6 +130,8 @@ parameters and exact references.
 | `ppo-nn` | Neural Gaussian actor and neural value critic | Yes | Yes |
 | `ppo-lg` | Linear-Gaussian actor and quadratic-feature critic | Yes | Yes |
 | `td-mpc2-nn` | Neural encoder, dynamics, cost model, actor prior, and distributional critics | Yes | Yes |
+| `td3-lg` | Deterministic linear actor and twin quadratic-feature critics (TD3) | Yes | Yes |
+| `td3-nn` | Deterministic neural actor (`b·tanh` when bounded) and twin neural critics, the paper's 400-300 ReLU networks (TD3) | Yes | Yes |
 | `td-mpc2-lg` | Scalar structured models and a linear-Gaussian actor prior | Yes | No |
 
 The TD-MPC2 variants are project adaptations, not exact upstream reproductions.

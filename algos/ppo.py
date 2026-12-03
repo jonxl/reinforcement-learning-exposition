@@ -16,6 +16,7 @@ from dataclasses import dataclass, asdict
 import numpy as np
 import torch
 
+from algos.optim import Adam, clip_grad_norm as _clip_grad_norm
 from utils import envs, networks, progress
 from utils.seeds import rng_for, RewardWindow, reward_metric
 
@@ -120,31 +121,6 @@ def objective_and_grads(params: dict, batch: dict, cfg) -> tuple[np.ndarray, dic
 
     objective = l_clip - cfg.c_value * l_value + cfg.c_entropy * entropy
     return objective, {"K": g_K, "log_std": g_log_std, "w": g_w}
-
-class Adam:
-    """Adam for gradient *ascent*, one independent optimizer state per seed (leading axis)."""
-
-    def __init__(self, params: dict, lr: float, b1: float = 0.9, b2: float = 0.999, eps: float = 1e-8):
-        self.lr, self.b1, self.b2, self.eps = lr, b1, b2, eps
-        self.m = {k: np.zeros_like(v) for k, v in params.items()}
-        self.v = {k: np.zeros_like(v) for k, v in params.items()}
-        self.t = 0
-
-    def step(self, params: dict, grads: dict, mask: np.ndarray) -> None:
-        self.t += 1
-        c1, c2 = 1.0 - self.b1**self.t, 1.0 - self.b2**self.t
-        for k, g in grads.items():
-            keep = mask.reshape((-1,) + (1,) * (g.ndim - 1))
-            self.m[k] = np.where(keep, self.b1 * self.m[k] + (1 - self.b1) * g, self.m[k])
-            self.v[k] = np.where(keep, self.b2 * self.v[k] + (1 - self.b2) * g**2, self.v[k])
-            step = self.lr * (self.m[k] / c1) / (np.sqrt(self.v[k] / c2) + self.eps)
-            params[k] = params[k] + np.where(keep, step, 0.0)
-
-def _clip_grad_norm(grads: dict, max_norm: float) -> dict:
-    sq = sum((g.reshape(g.shape[0], -1) ** 2).sum(axis=1) for g in grads.values())
-    scale = np.minimum(1.0, max_norm / (np.sqrt(sq) + 1e-12))
-    return {k: g * scale.reshape((-1,) + (1,) * (g.ndim - 1)) for k, g in grads.items()}
-
 
 # ================================================================================================
 # Actor-critic representations used by the shared loop

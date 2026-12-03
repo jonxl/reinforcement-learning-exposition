@@ -2,11 +2,14 @@
 
 * ``run_suite``: the generated exact NLQR suite (plus the scalar LQR reference) for any algorithms.
 * ``run_matched`` / ``import_published``: the matched bounded scalar LQR comparison.
-* ``suite_report`` / ``problem_report``: HTML reports and figures for a saved suite.
+* ``suite_report`` / ``problem_report``: LaTeX and HTML reports, with compiled suite PDFs.
 """
 import csv
 import html
 import json
+import shutil
+import subprocess
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -224,7 +227,35 @@ def suite_report(root, out=None):
         generator_seed=manifest.get('generator_seed'), profile=manifest.get('profile'),
         fixed_problems=manifest['cases'],
         problem_ids=[r['problem_id'] for r in reports], algorithms=manifest['algorithms']), indent=2))
+    pdf = compile_report(out)
+    if pdf is not None:
+        print(f'PDF report: {pdf}', flush=True)
     return out
+
+
+def compile_report(out):
+    """Build the generated LaTeX draft, retaining sources and a log on failure."""
+    out = Path(out).resolve()
+    if shutil.which('latexmk') is None or shutil.which('pdflatex') is None:
+        warnings.warn(f'LaTeX source saved to {out / "benchmark.tex"}; install latexmk and '
+                      'pdflatex to also generate benchmark.pdf.', RuntimeWarning, stacklevel=2)
+        return None
+    build = out / '.build' / 'report'
+    build.mkdir(parents=True, exist_ok=True)
+    log = build / 'build.log'
+    with log.open('w') as stream:
+        result = subprocess.run(
+            ['latexmk', '-pdf', '-interaction=nonstopmode', '-halt-on-error',
+             '-outdir=.build/report', 'benchmark.tex'],
+            cwd=out, stdout=stream, stderr=subprocess.STDOUT, check=False)
+    if result.returncode:
+        raise RuntimeError(f'LaTeX compilation failed; see {log}. '
+                           'Saved results and benchmark.tex are retained; rebuild with main.py report.')
+    target = out / 'benchmark.pdf'
+    temporary = out / '.benchmark.publish.pdf'
+    shutil.copyfile(build / 'benchmark.pdf', temporary)
+    temporary.replace(target)
+    return target
 
 
 # ================================================================================================
