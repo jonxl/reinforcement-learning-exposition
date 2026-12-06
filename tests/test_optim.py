@@ -1,8 +1,10 @@
 """Shared optimizers agree with independent reference Adam runs per seed."""
+
 import numpy as np
 import pytest
 import torch
 
+from algos.td_mpc2 import LQLearner
 from utils.optim import NumpyAdam, TorchAdam, _adam_tensors
 
 
@@ -90,7 +92,6 @@ def test_torch_matches_reference_with_pauses_and_nonfinite_masked_gradients():
 
 
 def test_structured_tdmpc_groups_match_historical_updates_and_expose_live_state():
-    from algos.td_mpc2 import LQLearner
     learner = LQLearner([3, 7])
     params = learner.p.copy()
     m, v = np.zeros_like(params), np.zeros_like(params)

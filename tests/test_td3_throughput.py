@@ -1,8 +1,11 @@
+import json
+
 import numpy as np
 import pytest
 import torch
 
 from algos import td3
+from utils import envs, rollouts
 
 
 @pytest.mark.parametrize('device',['cpu',pytest.param('cuda:0',marks=pytest.mark.skipif(
@@ -20,7 +23,6 @@ def test_first_critic_preserves_values_and_actor_gradients(device):
 
 
 def test_q1_training_matches_twin_reference(monkeypatch):
-    from utils import envs
     cfg = td3.NNConfig(hidden_sizes=(8,6),total_steps=16,warmup=4,
                        batch_size=4,n_checkpoints=1,eval_horizon=32)
     problem = envs.make_problem('lqr',gamma=.5)
@@ -33,7 +35,6 @@ def test_q1_training_matches_twin_reference(monkeypatch):
 
 
 def test_precision_is_explicit_and_recorded():
-    from utils import envs
     assert td3.NNConfig().precision == 'float64'
     cfg = td3.NNConfig(precision='float32',hidden_sizes=(8,6),total_steps=8,
                        warmup=4,batch_size=2,n_checkpoints=1,eval_horizon=32)
@@ -43,8 +44,6 @@ def test_precision_is_explicit_and_recorded():
 
 
 def test_legacy_resume_keeps_float64(tmp_path):
-    import json
-    from utils import rollouts
     config = dict(hidden_sizes=(4,4),total_steps=4,warmup=2,batch_size=2,
                   n_checkpoints=1,eval_horizon=32)
     folder = rollouts.run('td3-nn',n_seeds=1,workers=1,gamma=.5,

@@ -1,11 +1,12 @@
 """Optional runner-owned benchmark measurements; never alter learning or its RNGs."""
+
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import wraps
 import time
 
 import numpy as np
-
+import torch
 
 SUCCESS_THRESHOLDS = (0.01, 0.05, 0.10)
 _current = ContextVar('benchmark_telemetry', default=None)
@@ -29,7 +30,6 @@ class Measurements:
 
     def synchronize(self):
         if str(self.device).startswith('cuda'):
-            import torch
             torch.cuda.synchronize(self.device)
 
     def export(self, result):

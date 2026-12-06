@@ -1,9 +1,14 @@
 from dataclasses import asdict
 import json
+
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+
 from algos.families import get_algorithm
 from utils import envs, telemetry, rollouts
+from utils.benchmarks import benchmark_diagnostics, suite_overview
+from utils.learning_curves import LearningCurves
 
 
 def small_config(name):
@@ -85,9 +90,6 @@ def test_runner_merges_timing_and_preserves_seed_batch_identity(tmp_path):
 
 
 def test_diagnostic_charts_and_equal_problem_weighting(tmp_path):
-    import matplotlib.pyplot as plt
-    from utils.benchmarks import benchmark_diagnostics, suite_overview
-    from utils.learning_curves import LearningCurves
     curve = LearningCurves(np.array([0,4,8]),np.array([[1,.05,.01],[1,.5,1]]),name='ppo-nn')
     a = dict(seeds=np.array([3,7]),steps=curve.steps,batch_elapsed_seconds=np.array([[1,2,3],[2,3,4]]),
         training_failed=np.array([[False]*3,[False,True,True]]),

@@ -1,8 +1,13 @@
+from dataclasses import asdict
 import copy
+import json
+
 import numpy as np
 import torch
+
 from algos.td_mpc2 import NNConfig as Config, NNLearner as Learner, Replay, train_nn as train, two_hot
-from utils import envs
+from utils import envs, rollouts
+from utils.benchmarks import run_suite
 
 
 def config():
@@ -58,10 +63,6 @@ def test_bounded_planner_and_distribution():
 
 
 def test_neural_suite_reporting_without_linear_stability_metric(tmp_path, monkeypatch):
-    import json
-    from utils import rollouts
-    from dataclasses import asdict
-    from utils.benchmarks import run_suite
     original = rollouts.run
 
     def short_run(*args, **kwargs):

@@ -18,22 +18,23 @@ pieces build single figures and the full report.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
+import hashlib
+import json
 
 import matplotlib
-import hashlib
+import matplotlib.pyplot as plt
 import matplotlib.ticker
+import numpy as np
+
+from algos.families import canonical_name, VARIANTS
+from utils import learning_curves as lc, benchmarks
 
 matplotlib.use("Agg")
-import matplotlib.pyplot as plt  # noqa: E402
-import numpy as np  # noqa: E402
 
-from utils import learning_curves as lc  # noqa: E402
 
 # categorical slots in fixed order (validated light palette); algorithms are pinned to slots by name
 SLOTS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
-from algos.families import canonical_name, VARIANTS
 ALGO_SLOT = {name: cls.color_slot for name, cls in VARIANTS.items()}
 LABELS = {name: cls.label for name, cls in VARIANTS.items()}
 # Historical report identifiers are not runnable algorithms.
@@ -401,8 +402,7 @@ def make_report(runs: list[tuple[lc.LearningCurves, dict, dict]], out: Path, del
     apply_style()
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    from utils.benchmarks import problem_report
-    problem_report(runs, out / 'benchmark')
+    benchmarks.problem_report(runs, out / 'benchmark')
     curves = [c for c, _, _ in runs]
     if any("training_stage_reward" in arrays for _, arrays, _ in runs):
         fig, ax = plt.subplots(figsize=(7.2, 4.2))

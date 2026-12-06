@@ -9,16 +9,16 @@
 All share ``_train``: rollouts with per-seed noise, GAE, minibatch epochs, checkpoint scoring.
 Seeds sit on a leading batch axis and never mix (``utils.networks``, ``utils.seeds``).
 """
+
 from __future__ import annotations
-from utils import telemetry
 
 from dataclasses import dataclass, asdict
 
 import numpy as np
 import torch
 
+from utils import envs, networks, progress, telemetry
 from utils.optim import NumpyAdam, TorchAdam, clip_grad_norm as _clip_grad_norm
-from utils import envs, networks, progress
 from utils.seeds import rng_for, RewardWindow, reward_metric
 
 LOG_2PI = np.log(2.0 * np.pi)

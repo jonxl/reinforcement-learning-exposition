@@ -1,10 +1,12 @@
 """Verify inverse Bellman construction against independent matrix algebra and rollouts."""
+
 import json
 
 import numpy as np
 import pytest
 
 from utils import envs
+from utils.benchmarks import run_suite
 from utils.envs import EnergyNLQRProblem, generate_parameters, validate
 
 
@@ -55,7 +57,6 @@ def test_invalid_parameters_rejected(kwargs):
 
 
 def test_suite_runs_both_policies_and_saves_rebuildable_baselines(tmp_path):
-    from utils.benchmarks import run_suite
     root = run_suite(tmp_path / 'suite', count=1, seeds=1, steps=512, algorithms=('ppo', 'ppo_linear'))
     manifest = json.loads((root / 'problems.json').read_text())
     summary = json.loads((root / 'summary.json').read_text())

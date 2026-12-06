@@ -1,7 +1,10 @@
+from pathlib import Path
 import json
 import subprocess
+import sys
 
 import pytest
+
 from scripts import run as launcher
 from utils import gpu
 
@@ -60,8 +63,6 @@ def test_launcher_forwards_training_arguments(tmp_path, monkeypatch):
 
 
 def test_gpu_setup_imports_without_training_dependencies():
-    import sys
-    from pathlib import Path
     root = Path(__file__).resolve().parents[1]
     subprocess.run([sys.executable, '-S', '-c',
                     'import sys; from utils import gpu; '

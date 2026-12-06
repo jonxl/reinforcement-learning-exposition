@@ -1,6 +1,9 @@
 """Generate native Markdown and editable LaTeX from completed-run analysis."""
-import json
+
 from pathlib import Path
+import json
+import re
+
 from experiments.analyze_lq_comparison import OUT
 
 
@@ -117,7 +120,6 @@ Each method has40 million primary training interactions. There are21 weight snap
 
 The experimental basis is the repository PPO report/source at main snapshot a193ef9, the project's `tdmpc2-lq-design.md` and committed `notes/lq-adaptation/LQ adaptation.tex`, and the locally inspected official TD-MPC2 source at332f19e4aba4bffe2dc736f45ea7f7bdc585903a. Current branch base is b3bd43e. The new runner's manifests store SHA-256 hashes and source copies. All numbers above are generated from the completed new runs, with the historical PPO report kept separate. No Monte Carlo rerun is included in this PPO-versus-TD allocation.
 '''
-    import re
     md=re.sub(r'\b(at|by|every|across|from|for|with|weight|weights|gain|std|seed|passed|exposing|safeguard|batch|horizon|bound|streams|first|candidates|elites|paths|iterations|costing|using|Hoeffding|bootstrap|log|the|original|has|are|were|evaluates|plus|totaling|performed|versus|took)(?=\d)',r'\1 ',md)
     for name in ('Python','NumPy','SciPy','Numba','Matplotlib'):
         md=re.sub(name+r'(?=\d)',name+' ',md)

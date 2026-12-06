@@ -4,6 +4,7 @@ NumPy dictionaries serve the structured algorithms; PyTorch tensor lists serve
 all neural variants on CPU/CUDA/ROCm. Algorithm modules choose optimization
 direction, parameter groups, clipping and failure masks; optimizer math lives here.
 """
+
 from __future__ import annotations
 
 from functools import lru_cache

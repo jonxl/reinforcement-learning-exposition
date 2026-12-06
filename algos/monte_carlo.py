@@ -16,16 +16,13 @@ depend on which other seeds share the batch. The batch over seeds is for speed o
 """
 
 from __future__ import annotations
-from utils import telemetry
 
 from dataclasses import asdict, dataclass
 
-from utils import progress
 import numpy as np
 
-from utils import envs
-from utils.seeds import rng_for
-from utils.seeds import RewardWindow, reward_metric
+from utils import envs, progress, telemetry
+from utils.seeds import RewardWindow, reward_metric, rng_for
 
 NAME = "monte_carlo"
 

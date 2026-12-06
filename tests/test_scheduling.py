@@ -1,10 +1,20 @@
-import time
+from concurrent.futures import Future
 from pathlib import Path
+from threading import Barrier
+import time
 
 import numpy as np
+import pytest
 
-from utils import rollouts
+from main import build_parser
+from utils import benchmarks, resources, scheduling, rollouts, gpu
 from utils.scheduling import SharedBatchQueue, run_comparison_jobs
+
+
+@pytest.fixture(autouse=True)
+def ample_test_memory(monkeypatch):
+    monkeypatch.setattr(resources,'read_snapshot',lambda device: resources.Snapshot(
+        100*resources.GiB,128*resources.GiB,100*resources.GiB,128*resources.GiB))
 
 
 def rendezvous(folder, index):
@@ -47,7 +57,6 @@ def test_concurrent_runs_save_and_resume_independently(tmp_path):
 
 
 def test_prepare_suite_does_not_train(tmp_path,monkeypatch):
-    from utils import benchmarks
     def unexpected(*args, **kwargs):
         raise AssertionError('Preparation must not start training')
     monkeypatch.setattr(rollouts,'run',unexpected)
@@ -59,12 +68,12 @@ def test_prepare_suite_does_not_train(tmp_path,monkeypatch):
 
 
 def test_continue_cli_worker_default_and_override():
-    from main import build_parser
     parser = build_parser()
     defaults = parser.parse_args(['continue-comparison','a','b'])
-    assert defaults.workers_per_gpu == 2
+    assert defaults.workers_per_gpu == 10
     assert defaults.cpu_workers == 4
     assert defaults.seed_batch_size == 32
+    assert parser.parse_args(['continue-comparison','a','b','--max-gpu-batches','3']).workers_per_gpu == 3
     assert parser.parse_args(['continue-comparison','a','b','--workers-per-gpu','1']).workers_per_gpu == 1
 
 
@@ -93,7 +102,6 @@ class ManualPool:
         self.submitted = []
 
     def submit(self, function, *args):
-        from concurrent.futures import Future
         future = Future()
         self.submitted.append((args, future))
         return future
@@ -103,7 +111,6 @@ class ManualPool:
 
 
 def test_queue_rotates_problems_and_separates_cpu_gpu(monkeypatch):
-    from utils import scheduling
     monkeypatch.setattr(scheduling, 'ProcessPoolExecutor', ManualPool)
     with SharedBatchQueue(workers_per_gpu=1,cpu_workers=1) as queue:
         a1 = queue._submit('cuda:0',str,('a1',),problem='A')
@@ -127,7 +134,6 @@ def test_queue_rotates_problems_and_separates_cpu_gpu(monkeypatch):
 
 
 def test_every_problem_can_enqueue_even_with_one_gpu_slot(monkeypatch):
-    from threading import Barrier
     barrier = Barrier(5)
     def coordinate(**job):
         # No run may block later problems from reaching their batch queue.
@@ -139,7 +145,6 @@ def test_every_problem_can_enqueue_even_with_one_gpu_slot(monkeypatch):
 
 
 def test_dispatch_respects_gpu_capacity(monkeypatch):
-    from utils import scheduling
     monkeypatch.setattr(scheduling,'ProcessPoolExecutor',ManualPool)
     with SharedBatchQueue(workers_per_gpu=2) as queue:
         results = [queue._submit('cuda:0',str,(i,),problem=i) for i in range(10)]
@@ -152,7 +157,6 @@ def test_dispatch_respects_gpu_capacity(monkeypatch):
 
 
 def test_device_discovery_is_shared_and_placement_uses_all_gpus(monkeypatch):
-    from utils import scheduling, gpu
     calls = []
     def discover(*args, **kwargs):
         calls.append(args)
@@ -167,3 +171,27 @@ def test_device_discovery_is_shared_and_placement_uses_all_gpus(monkeypatch):
         queue._submit('cuda:0',str,(1,),problem='A')
         assert queue._choose_device(devices) == 'cuda:1'
         queue.pools['cuda:0'].submitted[0][1].set_result(1)
+
+
+def test_memory_blocked_batch_retries_and_smaller_batch_can_run(monkeypatch):
+    monkeypatch.setattr(scheduling,'ProcessPoolExecutor',ManualPool)
+    available = [4*resources.GiB]
+    monkeypatch.setattr(resources,'read_snapshot',lambda device: resources.Snapshot(
+        available[0],16*resources.GiB))
+    controller = resources.ResourceController()
+    with SharedBatchQueue(cpu_workers=1,resources=controller) as queue:
+        large = queue._submit('cpu',str,('large',),problem='large',need=resources.MemoryNeed(4*resources.GiB))
+        assert not queue.pools['cpu'].submitted
+        small = queue._submit('cpu',str,('small',),problem='small',need=resources.MemoryNeed(resources.GiB))
+        pool = queue.pools['cpu']
+        assert len(pool.submitted) == 1
+        assert pool.submitted[0][0][1] == ('small',)  # measured_batch wrapper arguments
+        pool.submitted[0][1].set_result('small')
+        assert small.result() == 'small' and not large.done()
+        available[0] = 10*resources.GiB
+        deadline = time.monotonic()+5
+        while len(pool.submitted) < 2:
+            assert time.monotonic() < deadline
+            time.sleep(.02)
+        pool.submitted[1][1].set_result('large')
+        assert large.result() == 'large'

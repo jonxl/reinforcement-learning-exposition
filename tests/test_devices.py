@@ -1,14 +1,15 @@
-from dataclasses import replace
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from threading import Barrier
+
 import numpy as np
 import pytest
 import torch
-from utils import rollouts, gpu
-from main import build_parser
-from utils.gpu import select_devices
+
 from algos import ppo, td_mpc2
-from utils import envs
+from main import build_parser
+from utils import envs, rollouts, gpu
+from utils.gpu import select_devices
 
 
 def assert_run_results_equal(a, b, *, rtol, atol):

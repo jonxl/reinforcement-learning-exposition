@@ -3,9 +3,8 @@
 import numpy as np
 import pytest
 
-from utils import rollouts
 from algos import monte_carlo as mc
-from utils import envs, seeds
+from utils import envs, seeds, rollouts
 
 
 def test_env_step_follows_dynamics_and_reward():

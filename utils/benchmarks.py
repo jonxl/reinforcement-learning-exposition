@@ -4,6 +4,8 @@
 * ``run_matched`` / ``import_published``: the matched bounded scalar LQR comparison.
 * ``suite_report`` / ``problem_report``: LaTeX and HTML reports, with compiled suite PDFs.
 """
+
+from pathlib import Path
 import csv
 import html
 import json
@@ -12,20 +14,17 @@ import shutil
 import subprocess
 import textwrap
 import warnings
-from pathlib import Path
 
-import numpy as np
+from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator, PercentFormatter
+import matplotlib
 import matplotlib.pyplot as plt
-from matplotlib.ticker import PercentFormatter, MaxNLocator
+import numpy as np
 
-from utils import rollouts
 from algos.families import VARIANTS, ALIASES, canonical_name, canonical_algorithms, get_algorithm
-from utils import envs
+from utils import graphs, envs, rollouts
 from utils.envs import EnergyNLQRProblem, BoundedScalarLQR, generate_parameters, validate
-from utils.graphs import color, label, adaptive_y
 from utils.learning_curves import hoeffding_eps
 from utils.telemetry import SUCCESS_THRESHOLDS
-
 
 # ================================================================================================
 # Reports
@@ -48,7 +47,7 @@ def tex_escape(value):
 
 
 def _axis(ax, values, xlabel, limits=None):
-    adaptive_y(ax, values, scale='linear')
+    graphs.adaptive_y(ax, values, scale='linear')
     if limits is not None:
         ax.set_ylim(limits)
     lo, hi = ax.get_ylim()
@@ -174,7 +173,6 @@ def problem_description(meta, save):
 
 def benchmark_diagnostics(runs, save, budget):
     """Additional comparisons from saved measurements; missing data stays explicit."""
-    from utils.graphs import plot_training_rewards, plot_gains, plot_bias_variance, plot_seed_metric, plot_unstable_fraction
     missing = {c.name:[] for c,_,_ in runs}
     summary = {}
     fig,ax = plt.subplots(figsize=(7,4))
@@ -183,7 +181,7 @@ def benchmark_diagnostics(runs, save, budget):
         values = c.gaps[:,index]
         x = np.sort(values)
         ax.step(np.r_[0,x,1],np.r_[0,np.arange(1,len(x)+1)/len(x),1],where='post',
-                color=color(c.name),label=label(c.name))
+                color=graphs.color(c.name),label=graphs.label(c.name))
         summary[c.name] = dict(comparison_step=int(c.steps[index]),comparison_mean_gap=float(values.mean()),
             success_rates={str(t):float(np.mean(values <= t)) for t in SUCCESS_THRESHOLDS})
     ax.set(xlim=(0,1),ylim=(0,1),xlabel='Optimality gap',ylabel='Fraction of seeds at or below gap')
@@ -193,7 +191,7 @@ def benchmark_diagnostics(runs, save, budget):
     fig,axes = plt.subplots(len(SUCCESS_THRESHOLDS),1,figsize=(7,8),squeeze=False)
     for ax,threshold in zip(axes.flat,SUCCESS_THRESHOLDS):
         for c,_,_ in runs:
-            ax.plot(c.steps,np.mean(c.gaps<=threshold,axis=0),color=color(c.name),label=label(c.name))
+            ax.plot(c.steps,np.mean(c.gaps<=threshold,axis=0),color=graphs.color(c.name),label=graphs.label(c.name))
         ax.set(ylim=(0,1),xlabel='Training environment steps',ylabel='Fraction of seeds',
                title=f'Gap <= {100*threshold:g}% at this checkpoint (not ever achieved)')
         ax.legend(fontsize=8)
@@ -215,10 +213,10 @@ def benchmark_diagnostics(runs, save, budget):
                 observed = a.get('evaluation_observed',np.ones_like(values,dtype=bool))
                 counts = observed.sum(0)
                 rates = np.divide((values&observed).sum(0),counts,out=np.full(len(c.steps),np.nan),where=counts>0)
-                legend = f'{label(c.name)} (final coverage {counts[-1]}/{c.n_seeds})'
+                legend = f'{graphs.label(c.name)} (final coverage {counts[-1]}/{c.n_seeds})'
             else:
-                rates,legend = values.mean(0),label(c.name)
-            ax.plot(c.steps,rates,color=color(c.name),label=legend)
+                rates,legend = values.mean(0),graphs.label(c.name)
+            ax.plot(c.steps,rates,color=graphs.color(c.name),label=legend)
             plotted = True
         if plotted:
             ax.set(xlabel='Training environment steps',ylabel='Fraction of seeds',ylim=(-.02,1.02))
@@ -233,7 +231,7 @@ def benchmark_diagnostics(runs, save, budget):
         if 'batch_elapsed_seconds' not in a:
             missing[c.name].append('checkpoint_timing')
             continue
-        ax.plot(a['batch_elapsed_seconds'].mean(0),c.mean(),color=color(c.name),label=label(c.name))
+        ax.plot(a['batch_elapsed_seconds'].mean(0),c.mean(),color=graphs.color(c.name),label=graphs.label(c.name))
         plotted = True
     if plotted:
         ax.set(xlabel='Mean seed-batch elapsed seconds (includes evaluation; excludes queueing)',ylabel='Mean optimality gap')
@@ -244,14 +242,14 @@ def benchmark_diagnostics(runs, save, budget):
     timed = [(c,m) for c,_,m in runs if 'wall_seconds' in m]
     if timed:
         fig,ax = plt.subplots(figsize=(7,4))
-        ax.barh([label(c.name) for c,m in timed],[m['wall_seconds'] for c,m in timed],
-                color=[color(c.name) for c,m in timed])
+        ax.barh([graphs.label(c.name) for c,m in timed],[m['wall_seconds'] for c,m in timed],
+                color=[graphs.color(c.name) for c,m in timed])
         ax.set(xlabel='Total run wall seconds (all batches, initialization, evaluation and scheduling)')
         save(fig,'run_wall_time','Actual total runtime; interpret with saved hardware and concurrency settings')
 
     if any(c.unstable is not None for c,_,_ in runs):
         fig,ax = plt.subplots(figsize=(7,4))
-        plot_unstable_fraction([c for c,_,_ in runs],ax)
+        graphs.plot_unstable_fraction([c for c,_,_ in runs],ax)
         save(fig,'instability','Saved policy-instability flags; legacy flags may include training failures')
 
     costs = [(c,a) for c,a,_ in runs if 'evaluation_cost' in a]
@@ -262,7 +260,7 @@ def benchmark_diagnostics(runs, save, budget):
             complete = np.isfinite(raw).all(0)
             mean = np.full(len(c.steps),np.nan)
             mean[complete] = raw[:,complete].mean(0)
-            ax.plot(c.steps,mean,color=color(c.name),label=label(c.name))
+            ax.plot(c.steps,mean,color=graphs.color(c.name),label=graphs.label(c.name))
         ax.axhline(runs[0][2]['J_star'],color='black',ls='--',label='Exact optimum')
         ax.set(xlabel='Training environment steps',ylabel='Mean raw evaluation cost')
         ax.legend(fontsize=8)
@@ -273,22 +271,22 @@ def benchmark_diagnostics(runs, save, budget):
 
     if any('training_stage_reward' in a for _,a,_ in runs):
         fig,ax = plt.subplots(figsize=(7,4))
-        plot_training_rewards(runs,ax)
+        graphs.plot_training_rewards(runs,ax)
         save(fig,'training_reward','Observed training reward per transition; diagnostic, not the common evaluation score')
 
     for c,a,m in runs:
         if c.gains is not None and m.get('K_star') is not None:
             fig,ax = plt.subplots(figsize=(7,4))
-            plot_gains(c,m['K_star'],ax,optimal=m.get('curvature') is not None)
-            save(fig,f'{c.name}_gains',f'{label(c.name)}: learned/effective gains and their reference')
+            graphs.plot_gains(c,m['K_star'],ax,optimal=m.get('curvature') is not None)
+            save(fig,f'{c.name}_gains',f'{graphs.label(c.name)}: learned/effective gains and their reference')
             if m.get('curvature') is not None:
                 fig,ax = plt.subplots(figsize=(7,4))
-                plot_bias_variance(c,m['K_star'],m['curvature'],ax)
-                save(fig,f'{c.name}_bias_variance',f'{label(c.name)}: local bias-variance approximation, where supported')
+                graphs.plot_bias_variance(c,m['K_star'],m['curvature'],ax)
+                save(fig,f'{c.name}_bias_variance',f'{graphs.label(c.name)}: local bias-variance approximation, where supported')
         if 'final_abs_state' in a:
             fig,ax = plt.subplots(figsize=(7,4))
-            plot_seed_metric(c.steps,a['final_abs_state'],c.name,'Terminal state','Absolute final state',ax)
-            save(fig,f'{c.name}_terminal_state',f'{label(c.name)}: final-state median and interquartile range')
+            graphs.plot_seed_metric(c.steps,a['final_abs_state'],c.name,'Terminal state','Absolute final state',ax)
+            save(fig,f'{c.name}_terminal_state',f'{graphs.label(c.name)}: final-state median and interquartile range')
         if 'trajectory_states' not in a:
             missing[c.name].append('learned_trajectories')
             continue
@@ -307,11 +305,11 @@ def benchmark_diagnostics(runs, save, budget):
                 for ax,data,prefix in ((axes[row,0],a['trajectory_states'][j],'x'),
                                        (axes[row,1],a['trajectory_actions'][j],'u')):
                     for k in range(data.shape[-1]):
-                        ax.plot(data[:,k],color=color(c.name),ls=['-','--',':','-.'][k%4],label=f'{prefix}{k+1}')
+                        ax.plot(data[:,k],color=graphs.color(c.name),ls=['-','--',':','-.'][k%4],label=f'{prefix}{k+1}')
                     ax.set(xlabel='Evaluation time step',title=f'Seed {a["seeds"][j]}; checkpoint {a["trajectory_checkpoint"][j]:,}')
                     ax.legend(fontsize=8)
             save(fig,f'{c.name}_trajectories_{page:02d}',
-                 f'{label(c.name)}: smallest-ID / lowest-gap / highest-gap seeds; latest recorded policy, first planner stream')
+                 f'{graphs.label(c.name)}: smallest-ID / lowest-gap / highest-gap seeds; latest recorded policy, first planner stream')
     return dict(common_budget=int(budget),success_thresholds=list(SUCCESS_THRESHOLDS),
                 algorithms=summary,unavailable={name:items for name,items in missing.items() if items})
 
@@ -356,8 +354,8 @@ def problem_report(runs, out, problem_id=None):
         index = int(np.argmin(arrays['seeds']))  # deterministic, independent of performance
         seed = int(arrays['seeds'][index])
         selected[c.name] = seed
-        ax.plot(c.steps, c.gaps[index], marker='.', color=color(c.name),
-                label=f'{label(c.name)} | seed {seed}')
+        ax.plot(c.steps, c.gaps[index], marker='.', color=graphs.color(c.name),
+                label=f'{graphs.label(c.name)} | seed {seed}')
     ax.legend(fontsize=8)
     save(fig, 'single_seed', 'One predetermined seed per algorithm')
 
@@ -367,10 +365,10 @@ def problem_report(runs, out, problem_id=None):
             fig, axes = plt.subplots(panels,1,figsize=(7,3*panels),squeeze=False)
         ax = axes.flat[index % 2]
         for gap in c.gaps:
-            ax.plot(c.steps, gap, color=color(c.name), alpha=.2, lw=.8)
-        ax.plot(c.steps, c.mean(), color=color(c.name), lw=2.5, label='Mean learning curve')
+            ax.plot(c.steps, gap, color=graphs.color(c.name), alpha=.2, lw=.8)
+        ax.plot(c.steps, c.mean(), color=graphs.color(c.name), lw=2.5, label='Mean learning curve')
         _axis(ax, all_gaps, 'Training environment steps', limits)
-        ax.set_title(f'{label(c.name)} | {c.n_seeds} seeds; thin: individual runs; thick: mean')
+        ax.set_title(f'{graphs.label(c.name)} | {c.n_seeds} seeds; thin: individual runs; thick: mean')
         if index % 2 == 1 or index == len(runs)-1:
             stem = 'seeds_and_mean' if len(runs) <= 2 else f'seeds_and_mean_{index//2+1:02d}'
             save(fig, stem, 'All training seeds and their mean learning curves')
@@ -378,9 +376,9 @@ def problem_report(runs, out, problem_id=None):
     fig, ax = plt.subplots(figsize=(9, 4.5))
     for c, _, _ in runs:
         ax.fill_between(c.steps, np.clip(c.mean()-c.standard_error(),0,1),
-                        np.clip(c.mean()+c.standard_error(),0,1), color=color(c.name),alpha=.15)
-        ax.plot(c.steps, c.mean(), marker='.', color=color(c.name),
-                label=f'{label(c.name)} | final {100*c.mean()[-1]:.2f}%')
+                        np.clip(c.mean()+c.standard_error(),0,1), color=graphs.color(c.name),alpha=.15)
+        ax.plot(c.steps, c.mean(), marker='.', color=graphs.color(c.name),
+                label=f'{graphs.label(c.name)} | final {100*c.mean()[-1]:.2f}%')
     _axis(ax, all_gaps, 'Training environment steps', limits)
     ax.legend(fontsize=8)
     save(fig, 'mean_learning_curve', 'Mean learning curves with +/- one standard error (not a confidence interval)')
@@ -404,18 +402,18 @@ def problem_report(runs, out, problem_id=None):
         rng = np.random.default_rng(0)
         paths = np.array([np.cumsum(rng.permutation(values))/counts for _ in range(20)])
         for path in paths:
-            ax.plot(counts, path, color=color(c.name), alpha=.15, lw=.8)
-        ax.plot(counts, running, marker='.', color=color(c.name), lw=2)
+            ax.plot(counts, path, color=graphs.color(c.name), alpha=.15, lw=.8)
+        ax.plot(counts, running, marker='.', color=graphs.color(c.name), lw=2)
         eps = np.array([hoeffding_eps(int(n), .05) for n in counts])
         lower, upper = np.clip(running-eps,0,1), np.clip(running+eps,0,1)
-        ax.fill_between(counts,lower,upper,color=color(c.name),alpha=.12,
+        ax.fill_between(counts,lower,upper,color=graphs.color(c.name),alpha=.12,
                         label='95% pointwise Hoeffding interval')
-        ax.plot(counts,lower,color=color(c.name),ls=':',lw=.9)
-        ax.plot(counts,upper,color=color(c.name),ls=':',lw=.9)
-        ax.axhline(values.mean(), color=color(c.name), ls='--', label='Full-sample mean (not known expectation)')
+        ax.plot(counts,lower,color=graphs.color(c.name),ls=':',lw=.9)
+        ax.plot(counts,upper,color=graphs.color(c.name),ls=':',lw=.9)
+        ax.axhline(values.mean(), color=graphs.color(c.name), ls='--', label='Full-sample mean (not known expectation)')
         _axis(ax, np.r_[paths.ravel(),lower,upper], 'Number of training seeds included')
         ax.xaxis.set_major_locator(MaxNLocator(integer=True))
-        ax.set_title(f'{label(c.name)} | fixed checkpoint: {int(c.steps[checkpoint]):,} steps')
+        ax.set_title(f'{graphs.label(c.name)} | fixed checkpoint: {int(c.steps[checkpoint]):,} steps')
         ax.legend(fontsize=8)
         statistics[c.name] = dict(n_seeds=c.n_seeds, single_seed=selected[c.name],
             final_step=int(c.steps[-1]), final_mean_gap=float(c.mean()[-1]),
@@ -437,7 +435,7 @@ def problem_report(runs, out, problem_id=None):
         'epsilon(n,delta)=sqrt(log(2/delta)/(2n)), delta=0.05. '
         'Coverage is pointwise for a fixed sample size and checkpoint, not simultaneous across curves or seed counts.')
     report['diagnostics'] = diagnostics
-    report['algorithm_colors'] = {name: color(name) for name in names}
+    report['algorithm_colors'] = {name: graphs.color(name) for name in names}
     report['run_metadata'] = {c.name: m for c, _, m in runs}
     report['algorithm_roles'] = {c.name: ALGORITHM_ROLES.get(c.name, 'Additional configured algorithm.')
                                for c, _, _ in runs}
@@ -449,7 +447,7 @@ def problem_report(runs, out, problem_id=None):
             intro += ' These generated NLQR instances have an analytic open-loop contraction guarantee.'
         elif meta['benchmark_profile'] == 'aggressive':
             intro += ' These generated NLQR instances use stronger coupling and locally unstable open-loop dynamics.'
-    continued = [label(c.name) for c,_,m in runs if m.get('reused_seed_batches')]
+    continued = [graphs.label(c.name) for c,_,m in runs if m.get('reused_seed_batches')]
     if continued:
         intro += (' Continued seed batches: '+', '.join(continued)+
                   '. Saved batches retain their original implementation; new batches use current code. '
@@ -465,7 +463,7 @@ def problem_report(runs, out, problem_id=None):
     latex = [r'\section{'+tex_escape(identity)+'}', tex_escape(intro),
              tex_escape(report['interpretation'])]
     if diagnostics['unavailable']:
-        note = 'Unavailable saved diagnostics: '+ '; '.join(label(name)+': '+', '.join(items)
+        note = 'Unavailable saved diagnostics: '+ '; '.join(graphs.label(name)+': '+', '.join(items)
             for name,items in diagnostics['unavailable'].items())+'.'
         body += '<p>'+html.escape(note)+'</p>'
         latex += [r'\par '+tex_escape(note)]
@@ -479,11 +477,11 @@ def problem_report(runs, out, problem_id=None):
     body += '<table><tr><th>Algorithm</th><th>Seeds</th><th>Final mean gap</th><th>SD</th><th>Gap-one fraction</th></tr>'
     latex += [r'\par\medskip\begin{center}\small\begin{tabular}{lrrrr} Algorithm & Seeds & Mean gap & SD & Gap-one fraction \\ \hline']
     for name, stat in statistics.items():
-        vals = [label(name), str(stat['n_seeds'])]+[f"{100*stat[k]:.2f}%" for k in
+        vals = [graphs.label(name), str(stat['n_seeds'])]+[f"{100*stat[k]:.2f}%" for k in
                     ('final_mean_gap', 'final_std_gap', 'final_gap_one_fraction')]
-        body += '<tr><td><span style="color:'+color(name)+'">&#9632;</span> '+html.escape(vals[0])+'</td>'
+        body += '<tr><td><span style="color:'+graphs.color(name)+'">&#9632;</span> '+html.escape(vals[0])+'</td>'
         body += ''.join('<td>'+html.escape(v)+'</td>' for v in vals[1:])+'</tr>'
-        latex += [r'\textcolor[HTML]{'+color(name)[1:]+r'}{\rule{1ex}{1ex}} '+
+        latex += [r'\textcolor[HTML]{'+graphs.color(name)[1:]+r'}{\rule{1ex}{1ex}} '+
                   ' & '.join(tex_escape(v) for v in vals)+r' \\']
     body += '</table>'
     latex += [r'\end{tabular}\end{center}']
@@ -523,9 +521,9 @@ def suite_overview(reports, out):
         display = np.vstack([values,macro])
         fig,ax = plt.subplots(figsize=(max(7,len(names)*1.4),max(4,len(rows)*.45+2)))
         mesh = ax.imshow(np.ma.masked_invalid(display),vmin=0,vmax=1,cmap='viridis',aspect='auto')
-        ax.set_xticks(np.arange(len(names)),[label(name) for name in names],rotation=30,ha='right')
+        ax.set_xticks(np.arange(len(names)),[graphs.label(name) for name in names],rotation=30,ha='right')
         for tick,name in zip(ax.get_xticklabels(),names):
-            tick.set_color(color(name))
+            tick.set_color(graphs.color(name))
         ax.set_yticks(np.arange(len(rows)+1),[r['problem_id'].split('/')[0] for r in rows]+['Equal-problem mean'])
         for i in range(display.shape[0]):
             for j in range(display.shape[1]):
@@ -563,7 +561,6 @@ def suite_overview(reports, out):
 
 def suite_report(root, out=None, grouped=False):
     """Render every fixed instance in a saved suite, with its declared algorithms."""
-    from utils import rollouts
     root = Path(root)
     out = Path(out) if out else root/'benchmark_report'
     manifest = json.loads((root/'problems.json').read_text())
@@ -746,10 +743,7 @@ def plot_suite(root, yscale="auto"):
     """Plot the LQR reference separately from the generated nonlinear problems."""
     root = Path(root)
     manifest = json.loads((root / 'problems.json').read_text())
-    import matplotlib
     matplotlib.use('Agg')
-    import matplotlib.pyplot as plt
-    from matplotlib.ticker import PercentFormatter
 
     algorithms = manifest.get('algorithms', ['ppo_linear', 'ppo'])
     nonlinear = [c for c in manifest['cases'] if c['problem'] == 'nlqr_energy']
@@ -767,8 +761,8 @@ def plot_suite(root, yscale="auto"):
         for ax, case in zip(axes.flat, cases):
             for algo in algorithms:
                 steps, gap = curves[case['id'], algo]
-                ax.plot(steps, gap, marker='o', markersize=3, label=label(algo),
-                        color=color(algo))
+                ax.plot(steps, gap, marker='o', markersize=3, label=graphs.label(algo),
+                        color=graphs.color(algo))
             if nonlinear_group:
                 index = nonlinear.index(case) + 1
                 p = case['problem_params']
@@ -778,7 +772,7 @@ def plot_suite(root, yscale="auto"):
             else:
                 panel = 'Scalar LQR reference: x(t+1) = x(t) + u(t), cost = x² + u²\nx(0) = 1; J* = ' + f"{case['J_star']:.6f}"
             values = np.concatenate([curves[case['id'], algo][1] for algo in algorithms])
-            scale = adaptive_y(ax, values, scale=yscale)
+            scale = graphs.adaptive_y(ax, values, scale=yscale)
             ax.set(title=panel, xlabel='Training steps per seed', ylabel=f'Mean cost gap (%, {scale})')
             lo, hi = ax.get_ylim()
             if lo <= 0 <= hi and scale != 'log':
@@ -814,8 +808,6 @@ def plot_suite(root, yscale="auto"):
 
 def plot_suite_rewards(root):
     """Separate LQR and five-case NLQR pages, using actual recorded training rewards."""
-    from utils.graphs import plot_training_rewards
-    import matplotlib.pyplot as plt
     root = Path(root)
     manifest = json.loads((root / 'problems.json').read_text())
     algorithms = manifest.get('algorithms', ['ppo_linear', 'ppo'])
@@ -837,7 +829,7 @@ def plot_suite_rewards(root):
                     any_rewards = True
                     runs.append((None, arrays, meta))
             if runs:
-                plot_training_rewards(runs, ax)
+                graphs.plot_training_rewards(runs, ax)
             else:
                 ax.text(.5, .5, 'Training rewards were not recorded', ha='center', transform=ax.transAxes)
             title = 'Scalar LQR reference' if case['problem']=='lqr' else f"NLQR {nl.index(case)+1:02d} (saved ID: {case['id']})"
@@ -858,8 +850,6 @@ def plot_suite_rewards(root):
 
 def plot_aggressive_learning_curves(root):
     """A.1-style policy-gap comparisons; empirical IQR is not a confidence band."""
-    import matplotlib.pyplot as plt
-    from matplotlib.ticker import FixedLocator, FuncFormatter
     root = Path(root)
     manifest = json.loads((root/'problems.json').read_text())
     cases = [c for c in manifest['cases'] if c['problem'] == 'nlqr_energy']
@@ -876,12 +866,12 @@ def plot_aggressive_learning_curves(root):
                 gap = rollouts.to_curves(arrays, meta).gaps
                 q25, q75 = np.quantile(gap, [.25, .75], axis=0)
                 mean = gap.mean(axis=0)
-                ax.plot(arrays['steps'], np.maximum(mean, 1e-8), color=color(algo), label=label(algo))
+                ax.plot(arrays['steps'], np.maximum(mean, 1e-8), color=graphs.color(algo), label=graphs.label(algo))
                 ax.fill_between(arrays['steps'], np.maximum(q25, 1e-8), np.maximum(q75, 1e-8),
-                                color=color(algo), alpha=.17)
+                                color=graphs.color(algo), alpha=.17)
                 visible.extend([mean, q25, q75])
             displayed = np.maximum(np.concatenate(visible), 1e-8)
-            adaptive_y(ax, displayed, scale='linear')
+            graphs.adaptive_y(ax, displayed, scale='linear')
             if np.ptp(displayed) < 1e-8:
                 ax.set_ylim(max(1e-9, displayed[0]*.8), displayed[0]*1.05)
             if np.all(np.concatenate(visible) == 1):
@@ -922,13 +912,12 @@ def plot_aggressive_learning_curves(root):
         for curve in curves:
             mean = curve.gaps.mean(axis=0)
             ax.plot(curve.steps, mean, marker='o', markersize=4,
-                    color=color(curve.name),
-                    label=f'{label(curve.name)} — final {100*mean[-1]:.1f}%')
+                    color=graphs.color(curve.name),
+                    label=f'{graphs.label(curve.name)} — final {100*mean[-1]:.1f}%')
         means = np.concatenate([curve.gaps.mean(axis=0) for curve in curves])
-        adaptive_y(ax, means, scale='linear')
+        graphs.adaptive_y(ax, means, scale='linear')
         lo, hi = ax.get_ylim()
         ax.set_ylim(max(0, lo), min(1.02, hi))
-        from matplotlib.ticker import MaxNLocator, PercentFormatter
         ax.yaxis.set_major_locator(MaxNLocator(nbins=6))
         ax.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=1))
         ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f'{x/1000:g}k'))

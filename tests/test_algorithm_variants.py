@@ -1,10 +1,12 @@
+from importlib import import_module
 import inspect
 import json
+
 import numpy as np
 import pytest
-from utils import rollouts
-from algos.families import PPO, PPONN, PPOLG, TDMPC2, TDMPC2LG, TDMPC2NN, canonical_algorithms
-from utils import envs
+
+from algos.families import PPO, PPONN, PPOLG, TDMPC2, TDMPC2LG, TDMPC2NN, canonical_algorithms, TD3, TD3LG
+from utils import envs, rollouts
 from utils.graphs import label, color
 
 
@@ -30,7 +32,6 @@ def test_neural_variant_available():
 
 @pytest.mark.parametrize('name', ['ppo-nn','ppo-lg'])
 def test_ppo_variant_preserves_backend_numerics(name):
-    from importlib import import_module
     algo=rollouts.get_algo(name)
     overrides=dict(total_steps=16, horizon=8, n_envs=2, epochs=1, n_checkpoints=1, eval_horizon=30)
     overrides['minibatch_size' if name=='ppo-nn' else 'n_minibatches']=4
@@ -52,7 +53,6 @@ def test_alias_run_saves_canonical_metadata(tmp_path):
 
 
 def test_td3_lg_variant_registered():
-    from algos.families import TD3, TD3LG
     algo = rollouts.get_algo('td3-lg')
     assert isinstance(algo, TD3LG) and isinstance(algo, TD3)
     assert (algo.family, algo.variant, algo.backend) == ('td3', 'lg', 'algos.td3')

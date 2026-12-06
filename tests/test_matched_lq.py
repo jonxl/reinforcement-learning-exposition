@@ -1,10 +1,13 @@
 import json
+
 import numpy as np
 import pytest
+
+from algos.families import get_algorithm
+from algos.td_mpc2 import LGConfig as Config, train_lg_scalar as train
 from utils import envs
+from utils.benchmarks import import_published, run_suite
 from utils.envs import BoundedScalarLQR
-from utils.benchmarks import run_suite
-from utils.benchmarks import import_published
 
 
 def test_bounded_physics_and_certified_mean_controller():
@@ -25,7 +28,6 @@ def test_bounded_physics_and_certified_mean_controller():
 
 
 def test_td_vector_variant_accepts_nlqr():
-    from algos.families import get_algorithm
     algo = get_algorithm('td-mpc2-lg')
     algo.validate_problem('nlqr_energy')
     assert algo.configuration('suite', 4096, 4)['total_steps'] == 4096
@@ -51,7 +53,6 @@ def test_published_results_keep_linear_identity_and_bounds(tmp_path):
 
 def test_td_adapter_preserves_steps_seeds_and_rewards():
     pytest.importorskip('numba')
-    from algos.td_mpc2 import LGConfig as Config, train_lg_scalar as train
     result = train(BoundedScalarLQR(), np.array([7,9]), Config(total_steps=4, n_checkpoints=2))
     np.testing.assert_array_equal(result['steps'], [0,2,4])
     assert result['gaps'].shape == (2,3)

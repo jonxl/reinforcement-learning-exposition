@@ -1,8 +1,9 @@
 """TD3 GPU execution smoke test, excluded from scientific comparison results."""
-import argparse
+
 from dataclasses import asdict
-import json
 from pathlib import Path
+import argparse
+import json
 import time
 
 import numpy as np

@@ -3,9 +3,8 @@
 import numpy as np
 import pytest
 
-from utils import learning_curves as conc
-from utils import learning_curves as lc
-from utils import seeds
+from utils import learning_curves as conc, learning_curves as lc, seeds
+from utils.learning_curves import LearningCurves, align
 
 # -- seeds ----------------------------------------------------------------------------------------
 
@@ -139,7 +138,6 @@ def test_hoeffding_band_contains_mean_and_is_clipped():
 
 
 def test_align_step_hold_on_union_of_checkpoints():
-    from utils.learning_curves import LearningCurves, align
 
     a = LearningCurves(steps=np.array([0, 10, 20]), gaps=np.array([[1.0, 0.5, 0.2]]), name="a")
     b = LearningCurves(steps=np.array([0, 15, 30]), gaps=np.array([[1.0, 0.4, 0.1]]), name="b")

@@ -5,8 +5,12 @@ Inheritance here does not assert that different variants have identical critics 
 optimizers. Each family lives in one module (``algos.ppo``, ``algos.td_mpc2``,
 ``algos.td3``, ``algos.monte_carlo``); a variant names its config and train function there.
 """
+
 from abc import ABC, abstractmethod
-from importlib import import_module
+
+from algos import monte_carlo, ppo, td3, td_mpc2
+
+BACKENDS = {module.__name__: module for module in (monte_carlo, ppo, td3, td_mpc2)}
 
 
 class Algorithm(ABC):
@@ -38,7 +42,7 @@ class Algorithm(ABC):
     @property
     def Config(self):
         self.require_available()
-        return getattr(import_module(self.backend), self.config_name)
+        return getattr(BACKENDS[self.backend], self.config_name)
 
     def validate_problem(self, name):
         self.require_available()
@@ -48,7 +52,7 @@ class Algorithm(ABC):
     def train(self, problem, seeds, cfg):
         """All implementations consume independent seeds on a leading batch axis."""
         self.require_available()
-        return getattr(import_module(self.backend), self.train_name)(problem, seeds, cfg)
+        return getattr(BACKENDS[self.backend], self.train_name)(problem, seeds, cfg)
 
     def configuration(self, profile, steps, checkpoints):
         if profile not in self.presets:

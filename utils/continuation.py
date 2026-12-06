@@ -1,16 +1,20 @@
 """Continue the fixed comparison from completed runs and complete seed batches."""
+
+from itertools import zip_longest
+from pathlib import Path
 import fcntl
 import json
 import shutil
-from pathlib import Path
+
+import numpy as np
 
 from algos.families import get_algorithm
-from utils import rollouts
+from utils import benchmarks, rollouts, scheduling
+from utils.progress import ComparisonProgress
 
 
 def inspect(root):
     """List saved seeds for every manifest case, including untouched problems."""
-    import numpy as np
     root = Path(root)
     rows = []
     for group in ('lqr','nlqr'):
@@ -35,7 +39,6 @@ def inspect(root):
 
 
 def show_saved_progress(root, workers_per_gpu=2, cpu_workers=4):
-    from utils.progress import ComparisonProgress
     rows = inspect(root)
     jobs = [dict(out_dir=Path(root)/row['group']/row['problem_id']/row['algorithm'],
                  algo_name=row['algorithm'],n_seeds=row['total_seeds']) for row in rows]
@@ -64,7 +67,7 @@ def continue_suite(root, device, seed_batch_size=8):
         rollouts.run(**job)
 
 
-def continue_comparison(source, destination, device='auto', inspect_only=False, seed_batch_size=32, workers_per_gpu=2, cpu_workers=4):
+def continue_comparison(source, destination, device='auto', inspect_only=False, seed_batch_size=32, workers_per_gpu=10, cpu_workers=4):
     if cpu_workers < 1:
         raise ValueError('cpu_workers must be positive')
     if workers_per_gpu < 1:
@@ -105,25 +108,22 @@ def continue_comparison(source, destination, device='auto', inspect_only=False, 
             marker.write_text(json.dumps(dict(source=str(source),controls=expected,
                 note='Completed results copied unchanged. Partial seed batches restart; saved complete batches are reused. '
                      'Continuation may mix original and compiled Adam; see per-batch provenance.'),indent=2))
-        from utils.benchmarks import comparison_report, run_suite
         if not (destination/'nlqr/problems.json').exists():
             # Prepare in a staging directory; interruption cannot leave a partial manifest in use.
             staging = destination/'.nlqr-prepare'
             if staging.exists():
                 shutil.rmtree(staging)
-            run_suite(staging,count=10,seeds=256,steps=1_000_000,workers=4,
+            benchmarks.run_suite(staging,count=10,seeds=256,steps=1_000_000,workers=4,
                 generator_seed=0,master_seed=0,gamma=.99,
                 algorithms=['monte_carlo','ppo-nn','td3-nn','td-mpc2-nn'],profile='moderate',
                 checkpoints=100,device=device,seed_batch_size=seed_batch_size,workers_per_gpu=1,
                 training_profile='matched',include_lqr_reference=False,prepare_only=True)
             staging.rename(destination/'nlqr')
-        from itertools import zip_longest
-        from utils.scheduling import run_comparison_jobs
         groups = [suite_jobs(destination/group,device,seed_batch_size) for group in ('lqr','nlqr')]
         # Alternating suites puts LQR and NLQR work into the shared queue together.
         jobs = [job for pair in zip_longest(*groups) for job in pair if job is not None]
         problem_count = len({job['out_dir'].parent for job in jobs})
         print(f'Comparison queue: {problem_count} problems eligible; {seed_batch_size} seeds per batch; '
               f'up to {workers_per_gpu} active batches per GPU and {cpu_workers} CPU batches',flush=True)
-        run_comparison_jobs(jobs,workers_per_gpu,cpu_workers)
-        comparison_report([destination/'lqr',destination/'nlqr'],destination/'report')
+        scheduling.run_comparison_jobs(jobs,workers_per_gpu,cpu_workers)
+        benchmarks.comparison_report([destination/'lqr',destination/'nlqr'],destination/'report')

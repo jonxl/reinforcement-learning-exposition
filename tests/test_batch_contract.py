@@ -1,13 +1,17 @@
 """Behavioral contracts for reusable seed-axis execution components."""
+
 from dataclasses import replace
+
 import numpy as np
 import pytest
 import torch
-from utils.optim import TorchAdam
-from utils import networks, envs
-from utils.rollouts import merge_batches
+
 from algos import ppo, td_mpc2
 from algos.families import get_algorithm
+from algos.td_mpc2 import Replay
+from utils import networks, envs, rollouts
+from utils.optim import TorchAdam
+from utils.rollouts import merge_batches
 
 
 def td_config(device='cpu'):
@@ -86,7 +90,6 @@ def test_td_cuda_batches_use_seed_axis_and_match_single_seed():
 
 
 def test_replay_does_not_cross_reused_episode_labels():
-    from algos.td_mpc2 import Replay
     replay = Replay(10, 1, 1)
     # Matching endpoints alone do not establish a contiguous episode.
     for step, episode in enumerate([0, 1, 0]):
@@ -96,7 +99,6 @@ def test_replay_does_not_cross_reused_episode_labels():
 
 
 def test_completed_batches_are_saved_before_a_later_failure(tmp_path, monkeypatch):
-    from utils import rollouts
     original = rollouts._run_chunk
     calls = 0
     def fail_second(*args):

@@ -1,9 +1,10 @@
 """Hardware setup, CUDA/ROCm discovery, kernel checks and CPU fallback.
 
 This module does not know algorithms, problems, seeds or reports. Callers pass
-whether their workload supports GPUs. PyTorch is imported only by runtime probes,
-so the same module can bootstrap an environment before PyTorch is installed.
+whether their workload supports GPUs. The module-header PyTorch import is optional
+so the launcher can bootstrap an environment before PyTorch is installed.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -13,6 +14,13 @@ import re
 import shutil
 import subprocess
 import warnings
+
+try:
+    import torch
+except ModuleNotFoundError as error:
+    if error.name != 'torch':
+        raise
+    torch = None  # The bootstrap launcher runs before dependencies are installed.
 
 
 def environment(root, backend, refresh=False):
@@ -52,7 +60,6 @@ def environment(root, backend, refresh=False):
 
 def torch_backend():
     """ROCm uses torch.cuda and cuda:N device names, just like NVIDIA PyTorch."""
-    import torch
     if torch.version.hip:
         return 'rocm'
     return 'cuda' if torch.version.cuda else 'cpu'
@@ -60,7 +67,6 @@ def torch_backend():
 
 def _probe_cuda(device):
     """Check batched forward/backward kernels in both supported GPU precisions."""
-    import torch
     with torch.enable_grad():
         for dtype in (torch.float32, torch.float64):
             x = torch.ones((2, 3, 4), dtype=dtype, device=device)
@@ -74,7 +80,6 @@ def _probe_cuda(device):
 
 def device_inventory():
     """Inspect the installed build and test visible NVIDIA/AMD devices, without training."""
-    import torch
     info = dict(torch=str(torch.__version__), backend=torch_backend(),
                 cuda_runtime=torch.version.cuda, hip_runtime=torch.version.hip,
                 devices=[], error=None)
@@ -127,3 +132,8 @@ def select_devices(request, *, supports_gpu=True, label='algorithm'):
                       'AMD requires a compatible ROCm build and supported GPU/driver.',
                       RuntimeWarning, stacklevel=2)
     return devices or ['cpu']
+
+
+def memory_available(device):
+    """Driver-visible free/total bytes; PyTorch supports CUDA and ROCm here."""
+    return tuple(int(value) for value in torch.cuda.mem_get_info(device))

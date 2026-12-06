@@ -21,27 +21,26 @@ scheduling, validated merging, atomic persistence and provenance.
 
 from __future__ import annotations
 
-import hashlib
-import json
-import os
-import platform
-import time
-import multiprocessing as mp
-from contextlib import ExitStack, redirect_stdout, redirect_stderr
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
+from contextlib import ExitStack, redirect_stdout, redirect_stderr
 from dataclasses import asdict, fields, replace
 from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+import hashlib
+import json
+import multiprocessing as mp
+import os
+import platform
+import time
 
 import numpy as np
 import torch
 
+from algos.families import VARIANTS, ALIASES, canonical_name, get_algorithm
 from utils import envs, seeds, gpu, telemetry
 from utils.learning_curves import LearningCurves
 from utils.progress import RunProgress, WorkerOutput, reporting
-from algos.families import VARIANTS, ALIASES, canonical_name, get_algorithm
-
 
 # ================================================================================================
 # Seed-batch results and persistence
@@ -431,6 +430,10 @@ def run(
         meta['execution']['shared_queue'] = dict(workers_per_gpu=batch_queue.workers_per_gpu,
                                                 cpu_workers=batch_queue.cpu_workers)
         meta['execution']['timing_note'] = 'Concurrent workloads; wall time includes queue waits and device contention.'
+        if batch_queue.resources is not None:
+            meta['execution']['memory_admission'] = dict(
+                ram_headroom_gib=2, gpu_headroom_gib=1, minimum_headroom_fraction=.1,
+                estimates='Full replay capacity plus network/runtime slack; reserve unallocated worker growth.')
     if resume:
         meta['continuation_batches'] = batch_records
         meta['torch_adam_backend'] = sorted(set(arrays['seed_adam_backend'].tolist()))

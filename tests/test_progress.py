@@ -1,12 +1,11 @@
 from io import StringIO
 
+from rich.console import Console
 import numpy as np
 import pytest
-from rich.console import Console
 
-from utils import rollouts
 from algos import ppo, td_mpc2
-from utils import envs, progress
+from utils import envs, progress, rollouts
 
 
 def display(total=4):
@@ -115,7 +114,6 @@ def test_cached_seeds_do_not_contribute_to_eta_rate():
 
 
 def test_comparison_table_distinguishes_saved_active_and_queued(tmp_path):
-    from rich.console import Console
     stream = StringIO()
     jobs = [dict(out_dir=tmp_path/name/'td3-nn',algo_name='td3-nn',n_seeds=256)
             for name in ('nlqr_00','nlqr_01')]
@@ -131,6 +129,11 @@ def test_comparison_table_distinguishes_saved_active_and_queued(tmp_path):
     assert p.rows['nlqr_00: td3-nn']['saved'] == 32
     p.finished('batch')
     p.restored('nlqr_00: td3-nn',64)
+    p.waiting('nlqr_01: td3-nn','waiting for RAM')
+    stream.seek(0)
+    stream.truncate()
+    p.console.print(p.render())
+    assert 'RAM wait' in stream.getvalue()
     assert p.rows['nlqr_00: td3-nn']['saved'] == 64
     p.interrupted = True
     stream.seek(0)

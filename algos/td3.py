@@ -42,7 +42,6 @@ Known issue: with the default settings the critics' TD learning is unstable; see
 """
 
 from __future__ import annotations
-from utils import telemetry
 
 from dataclasses import asdict, dataclass
 from functools import lru_cache
@@ -50,8 +49,8 @@ from functools import lru_cache
 import numpy as np
 import torch
 
+from utils import envs, networks, telemetry
 from utils.optim import NumpyAdam, TorchAdam
-from utils import envs, networks
 from utils.seeds import RewardWindow
 
 BLOCK = 1000  # environment steps of random numbers drawn at once, per seed and stream

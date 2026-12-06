@@ -10,12 +10,12 @@ identified by (master seed, number of seeds).
 Also here: per-seed random streams for batched learners, and the per-seed training reward window.
 A seed axis represents independent experiments, never training examples from one experiment.
 """
+
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 import numpy as np
-
 
 # ================================================================================================
 # Drawing seeds

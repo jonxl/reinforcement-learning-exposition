@@ -9,20 +9,21 @@
 
 numba is the optional ``lq`` extra; only the original scalar reproduction needs it.
 """
+
 from collections import deque
 from dataclasses import dataclass, asdict
 import copy
 import time
 
-import numpy as np
-import torch
 from torch import nn
 from torch.nn import functional as F
+import numpy as np
+import torch
 
 from utils import envs, networks, progress, telemetry
-from utils.optim import NumpyAdam, TorchAdam
 from utils.envs import BoundedScalarLQR, scalar_lqr
 from utils.networks import per_seed_mean, finite
+from utils.optim import NumpyAdam, TorchAdam
 from utils.seeds import SeedStreams, draw, choose, RewardWindow
 
 try:
@@ -42,6 +43,7 @@ DTYPE = networks.DTYPE
 # Replay storage
 # Replay storage independent of the learner and execution device.
 # ================================================================================================
+
 
 class Replay:
     """Ring buffer; sampled multi-step sequences never cross a reset or overwrite.

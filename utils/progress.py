@@ -1,16 +1,19 @@
 """Parent-owned progress bars and small, throttled worker notifications."""
+
 from contextlib import contextmanager
 from contextvars import ContextVar
-from queue import Empty
-from io import TextIOBase
-import time
 from datetime import timedelta
+from io import TextIOBase
 from math import ceil
-from rich.text import Text
+from queue import Empty
+from threading import RLock
+import time
 
-from rich.console import Console
-from rich.progress import (Progress, TextColumn, BarColumn, MofNCompleteColumn,
-                           TimeElapsedColumn, TimeRemainingColumn)
+from rich.console import Console, Group
+from rich.live import Live
+from rich.progress import Progress, TextColumn, BarColumn, MofNCompleteColumn, TimeElapsedColumn, TimeRemainingColumn
+from rich.table import Table
+from rich.text import Text
 
 _reporter = ContextVar('training_progress', default=None)
 
@@ -175,11 +178,11 @@ class RunProgress:
 class ComparisonProgress:
     """One table for all problems; saved counts advance only after disk writes."""
     def __init__(self, jobs, workers_per_gpu=2, cpu_workers=4, console=None):
-        from threading import RLock
         self.console = console or Console(stderr=True)
         self.lock = RLock()
         self.rows = {}
         self.running = {}
+        self.waiting_reasons = {}
         self.workers_per_gpu, self.cpu_workers = workers_per_gpu, cpu_workers
         self.interrupted = False
         self.live = None
@@ -194,8 +197,13 @@ class ComparisonProgress:
             row = self.rows[label]
             row.update(saved=count, checked=True)
 
+    def waiting(self, label, reason):
+        with self.lock:
+            self.waiting_reasons[label] = reason
+
     def started(self, token, activity):
         with self.lock:
+            self.waiting_reasons.pop(activity[0],None)
             self.running[token] = (*activity, time.monotonic())
 
     def finished(self, token):
@@ -203,8 +211,6 @@ class ComparisonProgress:
             self.running.pop(token, None)
 
     def render(self):
-        from rich.table import Table
-        from rich.console import Group
         with self.lock:
             algorithms = list(dict.fromkeys(row['algo'] for row in self.rows.values()))
             problems = list(dict.fromkeys(row['problem'] for row in self.rows.values()))
@@ -213,7 +219,8 @@ class ComparisonProgress:
             title = 'Comparison paused — completed batches are saved' if self.interrupted else 'Comparison progress'
             table = Table(title=title, caption=(
                 f'Saved/total per algorithm. Running N = N active seeds, not yet saved. '
-                f'Limits: {self.workers_per_gpu} GPU batches/device; {self.cpu_workers} CPU batches.'))
+                f'Maxima: {self.workers_per_gpu} GPU batches/device; {self.cpu_workers} CPU batches. '
+                f'RAM/GPU wait = insufficient memory after reserves.'))
             table.add_column('Problem', no_wrap=True)
             names = {'monte_carlo':'MC', 'td-mpc2-lg':'MPC2-LG', 'td-mpc2-nn':'MPC2-NN'}
             for algo in algorithms:
@@ -237,7 +244,10 @@ class ComparisonProgress:
                         count = sum(a[1] for a in active)
                         detail, style = f'running {count}', '#7aa2c8'
                     else:
-                        detail, style = 'queued', 'yellow'
+                        reason = self.waiting_reasons.get(label)
+                        detail = {'waiting for RAM':'RAM wait', 'waiting for GPU memory':'GPU wait',
+                                  'waiting for memory information':'memory check'}.get(reason,'queued')
+                        style = '#8b949e'
                     count = f"{row['saved']}/{row['total']}" if row['checked'] else '—'
                     separator = '\n' if detail.startswith('running ') else ' '
                     cells.append(Text(f'{count}{separator}{detail}', style=style))
@@ -253,7 +263,6 @@ class ComparisonProgress:
             return Group(Text('LQR structured: ' + '; '.join(notes)) if notes else Text(''), table)
 
     def __enter__(self):
-        from rich.live import Live
         if self.console.is_terminal:
             self.live = Live(get_renderable=self.render, console=self.console, refresh_per_second=2, vertical_overflow='visible')
             self.live.start()

@@ -1,15 +1,18 @@
 """Build a reproducible analysis after both full runs have completed."""
+
+from pathlib import Path
 import csv
 import json
-from pathlib import Path
-import numpy as np
+
 import matplotlib
-matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from algos.td_mpc2 import LQLearner as Learner
-from algos.td_mpc2 import lq_plan as plan
-from utils.envs import scalar_lqr
+import numpy as np
+
+from algos.td_mpc2 import LQLearner as Learner, lq_plan as plan
 from experiments.lq_comparison import write
+from utils.envs import scalar_lqr
+
+matplotlib.use('Agg')
 
 ROOT=Path('results/lq_comparison')
 OUT=Path('output/latex/ppo-tdmpc2-lq-comparison')

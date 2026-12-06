@@ -1,16 +1,16 @@
 """Short reproducible Adam and TD3 benchmark; run modes in separate processes."""
+
+from dataclasses import asdict
+from pathlib import Path
 import argparse
 import json
 import time
-from dataclasses import asdict
-from pathlib import Path
 
 import numpy as np
 import torch
 
 from algos import td3
-from utils import envs
-from utils import optim
+from utils import envs, optim
 from utils.optim import TorchAdam
 
 

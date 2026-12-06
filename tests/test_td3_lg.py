@@ -5,10 +5,12 @@ import json
 import numpy as np
 import pytest
 
-from utils import rollouts
 from algos import td3
 from algos.families import TD3, TD3LG
-from utils import envs, seeds
+from algos.td_mpc2 import features as td_mpc2_features
+from utils import envs, seeds, rollouts
+from utils.benchmarks import run_matched
+from utils.graphs import color, label
 
 
 def _exact_critic(problem: envs.LQRProblem, K: np.ndarray) -> np.ndarray:
@@ -38,7 +40,6 @@ def test_features_are_the_symmetric_quadratic_form(n, m):
 
 
 def test_scalar_features_match_td_mpc2_lg():
-    from algos.td_mpc2 import features as td_mpc2_features
     x, u = np.array([[[0.7], [-1.3]]]), np.array([[[0.4], [2.0]]])
     assert td3.features(x, u) == pytest.approx(td_mpc2_features(x[..., 0], u[..., 0]))
 
@@ -202,8 +203,6 @@ def test_invalid_config_is_rejected():
 
 
 def test_matched_lq_runs_td3_next_to_monte_carlo_and_reports(tmp_path):
-    from utils.graphs import color, label
-    from utils.benchmarks import run_matched
     run_matched(tmp_path / "matched", algorithms=("monte_carlo", "td3-lg"), seeds=2, steps=4_000, checkpoints=2)
     saved = json.loads((tmp_path / "matched" / "problems.json").read_text())
     assert saved["algorithms"] == ["monte_carlo", "td3-lg"]

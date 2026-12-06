@@ -3,6 +3,10 @@
 Example: python -m experiments.lq_comparison --method td --seeds 40 --steps 1000000
 Evaluation is conditional on the three predeclared planner streams.
 """
+
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import asdict
+from pathlib import Path
 import argparse
 import copy
 import hashlib
@@ -10,19 +14,13 @@ import json
 import platform
 import shutil
 import time
-from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict
-from pathlib import Path
+
 import numpy as np
+
 from algos import ppo
-from algos.td_mpc2 import LQLearner as Learner, LQConfig as Config
-from algos.td_mpc2 import lq_plan as plan
+from algos.td_mpc2 import EVAL_SEEDS, GAMMA, BOUND, TAIL_TOL, tail, evaluate_bounded as evaluate, score_td, EpisodeReplay as Replay, LQLearner as Learner, LQConfig as Config, lq_plan as plan, run_td as train_td
 from utils.envs import scalar_lqr
 from utils.seeds import split_seeds
-
-from algos.td_mpc2 import EVAL_SEEDS, GAMMA, BOUND, TAIL_TOL, tail, evaluate_bounded as evaluate, score_td
-from algos.td_mpc2 import EpisodeReplay as Replay
-from algos.td_mpc2 import run_td as train_td
 
 
 def run_td(seeds, steps, folder, cfg, n_checkpoints=20):

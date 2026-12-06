@@ -15,13 +15,13 @@ The x-axis ``steps`` counts environment steps, so curves of different algorithms
 
 The concentration bounds (Chebyshev, Hoeffding) used for seed budgets and bands are defined first.
 """
+
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass, field
+import math
 
 import numpy as np
-
 
 # ================================================================================================
 # Concentration bounds

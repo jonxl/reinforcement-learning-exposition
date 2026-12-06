@@ -1,13 +1,11 @@
 """The nonlinear benchmark, the problem registry and the scoring shared by the algorithms."""
 
+from scipy.optimize import minimize_scalar
 import numpy as np
 import pytest
-from scipy.optimize import minimize_scalar
 
-from utils import rollouts
-from algos import monte_carlo as mc
-from algos import ppo
-from utils import envs, seeds
+from algos import monte_carlo as mc, ppo
+from utils import envs, seeds, rollouts
 
 NLQR = [lambda **kw: envs.nlqr(**kw), lambda **kw: envs.scalar_nlqr(**kw)]
 

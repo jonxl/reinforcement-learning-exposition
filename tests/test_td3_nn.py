@@ -6,10 +6,9 @@ import numpy as np
 import pytest
 import torch
 
-from utils import rollouts
 from algos import ppo, td3
 from algos.families import TD3, TD3NN
-from utils import envs
+from utils import envs, rollouts
 from utils.graphs import label
 
 SMALL = dict(total_steps=120, warmup=40, batch_size=8, episode_length=50, n_checkpoints=2)

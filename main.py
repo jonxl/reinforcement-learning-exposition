@@ -17,15 +17,17 @@ their parameters, e.g. the nonlinearity k of ``nlqr``. Algorithms are registered
 
 from __future__ import annotations
 
-import argparse
-import json
 from datetime import datetime
 from pathlib import Path
+import argparse
+import json
 
 import numpy as np
 
-from utils import rollouts, gpu
-from utils import envs, learning_curves
+from algos.families import canonical_algorithms
+from utils import envs, learning_curves, graphs, rollouts, gpu
+from utils.benchmarks import comparison_report, import_published, run_matched, run_suite, suite_report
+from utils.continuation import continue_comparison
 
 
 def cmd_baseline(args: argparse.Namespace) -> None:
@@ -91,7 +93,6 @@ def _parse_overrides(pairs: list[str]) -> dict:
 
 
 def _report(run_dirs: list[Path], out: Path, delta: float) -> None:
-    from utils import graphs  # matplotlib only when needed
 
     runs = []
     for d in run_dirs:
@@ -119,17 +120,14 @@ def cmd_report(args: argparse.Namespace) -> None:
         if not all((Path(root)/'problems.json').exists() for root in args.runs):
             raise ValueError('--grouped requires saved suite directories')
         if len(args.runs) > 1:
-            from utils.benchmarks import comparison_report
             if not args.out:
                 raise ValueError('Specify --out for a combined report')
             print(f'Comparison report: {comparison_report(args.runs, args.out)}/benchmark.tex')
             return
     if len(args.runs) == 1 and (Path(args.runs[0]) / 'td' / 'result.json').exists():
-        from utils.benchmarks import import_published
         print(f'Published comparison report: {import_published(args.runs[0], args.out)}/benchmark.tex')
         return
     if len(args.runs) == 1 and (Path(args.runs[0]) / 'problems.json').exists():
-        from utils.benchmarks import suite_report
         print(f'Benchmark report: {suite_report(args.runs[0], args.out, grouped=args.grouped)}/benchmark.tex')
         return
     out = Path(args.out) if args.out else rollouts.RESULTS_DIR / f"report_{datetime.now():%Y%m%d-%H%M%S}"
@@ -138,7 +136,6 @@ def cmd_report(args: argparse.Namespace) -> None:
 
 def cmd_crude(args: argparse.Namespace) -> None:
     """A quick, small estimate: run each algorithm on a few seeds, then every metric and figure."""
-    from algos.families import canonical_algorithms
     args.algos = canonical_algorithms(args.algos)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     root = rollouts.RESULTS_DIR / f"crude_{stamp}_{args.problem}"
@@ -154,7 +151,6 @@ def cmd_crude(args: argparse.Namespace) -> None:
 
 
 def cmd_suite(args):
-    from utils.benchmarks import run_suite
     out = args.out or rollouts.RESULTS_DIR / f"suite_{datetime.now():%Y%m%d-%H%M%S}"
     run_suite(out, args.count, args.seeds, args.steps, args.workers,
               args.generator_seed, args.master_seed, args.gamma, args.algos, args.profile, args.checkpoints, args.device, args.seed_batch_size, args.workers_per_gpu,
@@ -162,7 +158,6 @@ def cmd_suite(args):
 
 
 def cmd_matched_lq(args):
-    from utils.benchmarks import run_matched
     out = args.out or rollouts.RESULTS_DIR / f'matched_lq_{datetime.now():%Y%m%d-%H%M%S}'
     report = run_matched(out, args.algos, args.seeds, args.steps, args.checkpoints,
                          args.workers, args.master_seed, args.device, args.seed_batch_size, args.workers_per_gpu)
@@ -188,14 +183,14 @@ def add_device_args(parser, seed_batch_help=None):
     group.add_argument('--auto', dest='device', action='store_const', const='auto',
                        help='automatically select usable NVIDIA/AMD GPUs, otherwise CPU (default)')
     parser.set_defaults(device='auto')
-    parser.add_argument("--workers-per-gpu", type=int, default=1,
-                        help="concurrent training processes per GPU (default: %(default)s)")
+    parser.add_argument("--max-gpu-batches", "--workers-per-gpu", dest="workers_per_gpu",
+                        type=int, default=1, metavar="N",
+                        help="maximum simultaneous seed batches per GPU (default: %(default)s)")
     parser.add_argument('--seed-batch-size', type=int, default=None,
                         help=seed_batch_help or 'independent seeds per job (GPU default: 1024 for ppo-nn, 256 for td-mpc2-nn); separate from total --seeds')
 
 
 def cmd_continue_comparison(args):
-    from utils.continuation import continue_comparison
     continue_comparison(args.source,args.destination,args.device,args.inspect,
                         seed_batch_size=args.seed_batch_size,
                         workers_per_gpu=args.workers_per_gpu, cpu_workers=args.cpu_workers)
@@ -211,8 +206,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('--inspect', action='store_true', help='list saved seeds without copying or training')
     add_device_args(p, seed_batch_help='independent seeds per problem/algorithm batch (default: 32)')
     p.add_argument('--cpu-workers', type=int, default=4, help='active CPU seed batches across all problems (default: 4)')
-    p.set_defaults(func=cmd_continue_comparison, workers_per_gpu=2, seed_batch_size=32)
-    p.description = 'All LQR/NLQR problems feed a shared batch queue. Defaults: 32 seeds per batch, 2 active batches per GPU, 4 CPU batches.'
+    p.set_defaults(func=cmd_continue_comparison, workers_per_gpu=10, seed_batch_size=32)
+    p.description = 'All LQR/NLQR problems feed a shared batch queue. Memory-aware admission: 32 seeds per batch, at most 10 batches per GPU and 4 CPU batches.'
 
     p = sub.add_parser('devices', help='inspect PyTorch, GPU runtime and batched kernel support')
     p.set_defaults(func=cmd_devices)

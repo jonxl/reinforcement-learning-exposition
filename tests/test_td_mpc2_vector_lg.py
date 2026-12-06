@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from algos import td_mpc2 as td
-from utils import envs
+from utils import envs, rollouts
 
 
 def config(**kwargs):
@@ -127,7 +127,6 @@ def test_failed_seed_freezes_parameters_and_optimizer_without_affecting_peer(non
 
 
 def test_vector_lg_saved_run_contract(tmp_path):
-    from utils import rollouts
     root = rollouts.run('td-mpc2-lg','nlqr_energy',n_seeds=2,workers=1,gamma=.5,
                         overrides=asdict(config()),out_dir=tmp_path/'run',device='cpu')
     arrays, meta = rollouts.load(root)

@@ -4,7 +4,8 @@ import shutil
 import numpy as np
 import pytest
 
-from utils import rollouts
+from utils import continuation, benchmarks, scheduling, rollouts
+from utils.continuation import inspect
 
 
 def test_resume_reuses_saved_batches_and_preserves_seed_order(tmp_path,monkeypatch):
@@ -84,7 +85,6 @@ def test_resume_regroups_remaining_seeds(tmp_path, monkeypatch, new_size):
 
 
 def test_continuation_snapshot_and_rerun_leave_source_untouched(tmp_path,monkeypatch):
-    from utils import continuation, benchmarks, scheduling
     source,destination = tmp_path/'original',tmp_path/'new'
     (source/'lqr').mkdir(parents=True)
     info = dict(seeds=256,steps_per_seed=1_000_000,master_seed=0,checkpoints=100,
@@ -125,7 +125,6 @@ def test_resume_rejects_duplicate_cached_seeds(tmp_path):
 
 
 def test_inspection_includes_nonlinear_saved_and_untouched_cases(tmp_path):
-    from utils.continuation import inspect
     root = tmp_path/'nlqr'
     root.mkdir()
     manifest = dict(seeds=3,steps_per_seed=4,algorithms=['monte_carlo'],cases=[

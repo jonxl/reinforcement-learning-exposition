@@ -1,8 +1,24 @@
+from pathlib import Path
+from subprocess import CompletedProcess
+import inspect
 import json
+import os
+import shutil
+import subprocess
+
+from matplotlib.colors import to_rgba
+import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+
+from algos.families import VARIANTS, get_algorithm
+from main import build_parser
+from utils import benchmarks
+from utils.benchmarks import compile_report, problem_description, problem_report, run_suite
+from utils.envs import EnergyNLQRProblem, generate_parameters
+from utils.graphs import color, plot_running_means, ALGO_SLOT
 from utils.learning_curves import LearningCurves
-from utils.benchmarks import problem_report
+from utils.rollouts import DEFAULT_BENCHMARK_ALGOS
 
 
 def run(name, steps=(0, 10), gaps=((1., .2), (.5, .4)), seeds=(9, 3), **params):
@@ -29,10 +45,6 @@ def test_report_seed_selection_averaging_and_shared_limits(tmp_path):
 
 
 def test_primary_defaults_and_optional_linear_baseline():
-    import inspect
-    from main import build_parser
-    from utils.rollouts import DEFAULT_BENCHMARK_ALGOS
-    from utils.benchmarks import run_suite
     parser = build_parser()
     for command in ('suite', 'crude'):
         assert tuple(parser.parse_args([command]).algos) == DEFAULT_BENCHMARK_ALGOS
@@ -42,8 +54,6 @@ def test_primary_defaults_and_optional_linear_baseline():
 
 
 def test_grouped_report_reuses_runs_and_binds_all_views(tmp_path, monkeypatch):
-    from utils import benchmarks
-    from algos.families import VARIANTS
     loaded, rendered = [], []
     for name in ('lqr', 'nlqr'):
         root = tmp_path/name
@@ -71,7 +81,6 @@ def test_grouped_report_reuses_runs_and_binds_all_views(tmp_path, monkeypatch):
 
 
 def test_million_step_matched_presets_have_no_rounding():
-    from algos.families import VARIANTS, get_algorithm
     for name in VARIANTS:
         algo = get_algorithm(name)
         cfg = algo.Config(**algo.configuration('matched', 1_000_000, 100))
@@ -81,9 +90,6 @@ def test_million_step_matched_presets_have_no_rounding():
 
 
 def test_comparison_script_controls_and_report_only(tmp_path):
-    import os
-    import subprocess
-    from pathlib import Path
     executable = tmp_path/'python'
     log = tmp_path/'commands'
     executable.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$COMMAND_LOG"\n')
@@ -118,7 +124,6 @@ def test_single_seed_zero_and_failed_curves(tmp_path):
 
 
 def test_single_seed_report_includes_every_variant(tmp_path):
-    from algos.families import VARIANTS
     names = list(VARIANTS)
     report = problem_report([
         run(name, gaps=((1., .2),), seeds=(3,)) for name in names
@@ -133,15 +138,11 @@ def test_single_seed_report_includes_every_variant(tmp_path):
 
 
 def test_exact_nlqr_description_and_color_metadata(tmp_path):
-    from utils.envs import EnergyNLQRProblem, generate_parameters
-    from utils.graphs import color
     params = generate_parameters(1, seed=3, profile='aggressive')[0]
     problem = EnergyNLQRProblem(**params)
     curve, arrays, meta = run('ppo-nn')
     meta.update(problem_params=params,J_star=problem.J_star)
     report = problem_report([(curve,arrays,meta)],tmp_path)
-    from utils.benchmarks import problem_description
-    import matplotlib.pyplot as plt
     definition = problem_description(meta, lambda fig, *args: plt.close(fig))
     assert definition['parameters']['alpha'] == params['alpha']
     assert definition['diagnostics']['local_open_loop_spectral_radius'] > 1
@@ -157,9 +158,6 @@ def test_exact_nlqr_description_and_color_metadata(tmp_path):
 
 
 def test_algorithm_colors_independent_of_order_and_statistical_bands():
-    import matplotlib.pyplot as plt
-    from matplotlib.colors import to_rgba
-    from utils.graphs import color, plot_running_means, ALGO_SLOT
     names = ['ppo-nn','td-mpc2-lg','custom-one','custom-two']
     before = dict(ALGO_SLOT)
     colors = {name:color(name) for name in names}
@@ -175,7 +173,6 @@ def test_algorithm_colors_independent_of_order_and_statistical_bands():
 
 
 def test_missing_tex_tools_preserves_source(tmp_path, monkeypatch):
-    from utils import benchmarks
     source = tmp_path / 'benchmark.tex'
     source.write_text('saved source')
     monkeypatch.setattr(benchmarks.shutil, 'which', lambda _: None)
@@ -185,8 +182,6 @@ def test_missing_tex_tools_preserves_source(tmp_path, monkeypatch):
 
 
 def test_failed_tex_build_keeps_previous_pdf(tmp_path, monkeypatch):
-    from subprocess import CompletedProcess
-    from utils import benchmarks
     target = tmp_path / 'benchmark.pdf'
     target.write_bytes(b'previous successful PDF')
     monkeypatch.setattr(benchmarks.shutil, 'which', lambda name: name)
@@ -198,8 +193,6 @@ def test_failed_tex_build_keeps_previous_pdf(tmp_path, monkeypatch):
 
 
 def test_tex_report_compiles_to_pdf(tmp_path):
-    import shutil
-    from utils.benchmarks import compile_report
     if not all(shutil.which(tool) for tool in ('latexmk', 'pdflatex')):
         pytest.skip('requires LaTeX tools')
     (tmp_path / 'benchmark.tex').write_text(

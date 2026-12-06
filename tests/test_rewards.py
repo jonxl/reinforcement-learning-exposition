@@ -1,10 +1,14 @@
 """Training rewards must reflect the transitions actually seen, including exploration."""
+
+import json
+
 import numpy as np
 import pytest
 
-from utils.seeds import RewardWindow
-from utils import envs
 from algos.families import get_algorithm
+from utils import envs, rollouts
+from utils.benchmarks import run_suite, plot_suite_rewards
+from utils.seeds import RewardWindow
 
 
 def test_reward_window_weights_transitions_and_keeps_failures():
@@ -48,9 +52,6 @@ def test_logged_rewards_equal_actual_environment_rewards(monkeypatch, name):
 
 
 def test_three_algorithm_suite_persists_rewards_and_keeps_old_runs_readable(tmp_path):
-    import json
-    from utils import rollouts
-    from utils.benchmarks import run_suite, plot_suite_rewards
     root = run_suite(tmp_path / 'suite', count=1, seeds=1, steps=512,
                      algorithms=['ppo_linear', 'ppo', 'monte_carlo'])
     assert len(json.loads((root/'summary.json').read_text())) == 6

@@ -3,10 +3,10 @@
 import numpy as np
 import pytest
 import torch
-from utils.optim import TorchAdam
 
 from algos import ppo
 from utils import envs, networks, seeds
+from utils.optim import TorchAdam
 from utils.seeds import rng_for
 
 

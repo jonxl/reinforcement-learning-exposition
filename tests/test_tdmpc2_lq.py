@@ -1,12 +1,16 @@
 import copy
+
+from numpy.testing import assert_allclose
 import numpy as np
 import pytest
-pytest.importorskip('numba',reason='Install the optional lq extra for compiled-planner tests')
-from numpy.testing import assert_allclose
-from algos.td_mpc2 import LQConfig as Config, LQLearner as Learner, model_loss_grad, actor_loss_grad
-from algos.td_mpc2 import kernel, lq_plan as plan
-from experiments.lq_comparison import Replay,evaluate,tail,score_td
+
+from algos import ppo
+from algos.td_mpc2 import LQConfig as Config, LQLearner as Learner, model_loss_grad, actor_loss_grad, kernel, lq_plan as plan
+from experiments.lq_comparison import Replay, evaluate, tail, score_td
+from utils import envs
 from utils.envs import scalar_lqr
+
+pytest.importorskip('numba',reason='Install the optional lq extra for compiled-planner tests')
 
 
 def test_joint_multistep_gradient():
@@ -90,8 +94,6 @@ def test_update_batch_isolation_and_target_schedule():
 
 
 def test_bounded_ppo_keeps_latent_samples_but_applies_clipped_actions(monkeypatch):
-    from algos import ppo
-    from utils import envs
     original_step=envs.Env.step
     original_objective=ppo.objective_and_grads
     seen={'physical':0,'latent_outside':False}

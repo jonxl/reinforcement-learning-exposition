@@ -7,20 +7,20 @@ seeds for 100,000 interactions each, through the common runner, before any milli
 (the same gate as TD-MPC2-LQ's throughput run). It is a timing measurement: its learning curves are
 not part of any comparison, and no setting is chosen from them.
 """
+
+from dataclasses import asdict
+from pathlib import Path
 import argparse
 import hashlib
 import json
 import os
 import platform
 import time
-from dataclasses import asdict
-from pathlib import Path
 
 import numpy as np
 
-from utils import rollouts
 from algos import td3
-from utils import envs
+from utils import envs, rollouts
 from utils.seeds import split_seeds
 
 SOURCES = ['algos/td3.py', 'utils/optim.py', 'utils/rollouts.py', 'utils/gpu.py', 'utils/envs.py', 'experiments/td3_throughput.py']
