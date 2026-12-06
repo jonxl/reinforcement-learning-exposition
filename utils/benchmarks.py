@@ -962,7 +962,7 @@ def manifest(algorithms):
 
 
 def run_matched(out, algorithms=ALGORITHMS, seeds=3, steps=10000, checkpoints=5,
-                workers=1, master_seed=0, device="cpu", seed_batch_size=None, workers_per_gpu=1):
+                workers=1, master_seed=0, device="cpu", seed_batch_size=None, workers_per_gpu=1, prepare_only=False):
     algorithms = canonical_algorithms(algorithms)
     if min(seeds, steps, checkpoints, workers) < 1 or steps % 2000:
         raise ValueError('Positive counts required; steps must be a multiple of 2000 for PPO rollouts')
@@ -974,7 +974,9 @@ def run_matched(out, algorithms=ALGORITHMS, seeds=3, steps=10000, checkpoints=5,
     info = manifest(algorithms)
     info.update(seeds=seeds, steps_per_seed=steps, master_seed=master_seed, checkpoints=checkpoints,
                 analysis_protocol=dict(success_thresholds=list(SUCCESS_THRESHOLDS),failure_penalty_gap=1.,problem_weights='equal'))
-    (out/'problems.json').write_text(json.dumps(info, indent=2))
+    rollouts.atomic_write(out/'problems.json', lambda stream: stream.write(json.dumps(info, indent=2).encode()))
+    if prepare_only:
+        return out
     for algorithm in algorithms:
         config = get_algorithm(algorithm).configuration('matched', steps, checkpoints)
         rollouts.run(algorithm, 'lqr_bounded', seeds, master_seed, .99, workers,

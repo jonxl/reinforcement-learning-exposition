@@ -8,7 +8,7 @@ a sum of per-seed losses, gradients are clipped per seed, and Adam acts element 
 PyTorch is used for differentiation only. All random numbers (initial weights, exploration noise,
 minibatch shuffles) come from each seed's own NumPy generator, never from PyTorch's global one.
 
-Shared by PPO's actor and critic and TD-MPC2's encoder, dynamics, actor and value models.
+Tanh networks serve PPO. TD-MPC2 defines its LayerNorm/Mish architecture separately.
 """
 
 from __future__ import annotations
@@ -43,9 +43,8 @@ def _orthogonal(rng: np.random.Generator, n_in: int, n_out: int, gain: float) ->
 class MLP(torch.nn.Module):
     """Independent tanh MLPs with a leading seed dimension.
 
-    The same layer implementation serves every learner. Initialization is an
-    explicit policy: PPO uses orthogonal weights, TD-MPC2 uses fan-in normal
-    weights and zero output heads. No global random state is consumed.
+    Initialization is explicit: orthogonal or fan-in normal weights, with optional
+    zero output heads. No global random state is consumed.
     Inputs have shape (seeds, ..., features).
     """
     def __init__(self, rngs, sizes, *, initialization='orthogonal', out_gain=1.,

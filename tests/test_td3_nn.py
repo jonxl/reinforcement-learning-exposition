@@ -33,12 +33,10 @@ def test_architecture_follows_the_paper():
     assert cfg.actor_out_gain == ppo.NNConfig().actor_out_gain  # the paper is silent; kept from ppo-nn
 
 
-def test_shared_settings_match_td3_lg():
-    lg = td3.LGConfig()
-    shared = {f.name for f in fields(td3.NNConfig)} & {f.name for f in fields(td3.LGConfig)}
-    assert {'batch_size', 'lr', 'tau', 'warmup', 'policy_delay', 'update_every', 'policy_noise'} <= shared
-    for name in shared:
-        assert getattr(td3.NNConfig(), name) == getattr(lg, name), name
+def test_training_defaults_follow_the_paper():
+    cfg = td3.NNConfig()
+    assert (cfg.batch_size, cfg.lr, cfg.tau, cfg.warmup) == (100, 1e-3, .005, 10000)
+    assert (cfg.policy_delay, cfg.update_every, cfg.policy_noise, cfg.noise_clip) == (2, 1, .2, .5)
 
 
 def test_network_shapes_are_the_papers():

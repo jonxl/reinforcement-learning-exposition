@@ -84,7 +84,8 @@ def test_million_step_matched_presets_have_no_rounding():
     for name in VARIANTS:
         algo = get_algorithm(name)
         cfg = algo.Config(**algo.configuration('matched', 1_000_000, 100))
-        quantum = cfg.horizon*cfg.n_envs if name.startswith('ppo') else (
+        # PPO-NN collects a final partial rollout; structured PPO uses full rollouts.
+        quantum = cfg.n_envs if name == 'ppo-nn' else cfg.horizon*cfg.n_envs if name.startswith('ppo') else (
             cfg.horizon if name == 'monte_carlo' else 1)
         assert cfg.total_steps % quantum == 0
 
@@ -98,16 +99,10 @@ def test_comparison_script_controls_and_report_only(tmp_path):
     script = Path(__file__).resolve().parents[1]/'scripts/compare-all.sh'
     subprocess.run(['bash', str(script), '--steps', str(tmp_path/'results')], env=env, check=True)
     commands = log.read_text().splitlines()
-    assert len(commands) == 3
-    for command in commands[:2]:
-        assert '--seeds 256 --steps 1000000' in command
-    assert '--count 10' in commands[1]
-    assert '--training-profile matched --no-lqr-reference' in commands[1]
-    assert 'td-mpc2-lg' not in commands[1]
-    assert '--grouped' in commands[2]
+    assert commands == [f'scripts/run.py compare-all {tmp_path / "results"} --auto']
     log.write_text('')
     subprocess.run(['bash', str(script), '--report', str(tmp_path/'results')], env=env, check=True)
-    assert log.read_text().splitlines() == [commands[2]]
+    assert log.read_text().splitlines() == [f'scripts/run.py report {tmp_path / "results"}']
 
 
 def test_no_pooling_different_problems(tmp_path):

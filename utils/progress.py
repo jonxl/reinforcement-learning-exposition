@@ -183,6 +183,7 @@ class ComparisonProgress:
         self.rows = {}
         self.running = {}
         self.waiting_reasons = {}
+        self.resource_lines = []
         self.workers_per_gpu, self.cpu_workers = workers_per_gpu, cpu_workers
         self.interrupted = False
         self.live = None
@@ -196,6 +197,10 @@ class ComparisonProgress:
         with self.lock:
             row = self.rows[label]
             row.update(saved=count, checked=True)
+
+    def resource_status(self, lines):
+        with self.lock:
+            self.resource_lines = list(lines)
 
     def waiting(self, label, reason):
         with self.lock:
@@ -246,7 +251,7 @@ class ComparisonProgress:
                     else:
                         reason = self.waiting_reasons.get(label)
                         detail = {'waiting for RAM':'RAM wait', 'waiting for GPU memory':'GPU wait',
-                                  'waiting for memory information':'memory check'}.get(reason,'queued')
+                                  'waiting for memory information':'memory check'}.get(reason.split(':', 1)[0] if reason else None,'queued')
                         style = '#8b949e'
                     count = f"{row['saved']}/{row['total']}" if row['checked'] else '—'
                     separator = '\n' if detail.startswith('running ') else ' '
@@ -260,7 +265,9 @@ class ComparisonProgress:
                     state = ('checking' if not row['checked'] else 'saved' if row['saved'] == row['total']
                              else 'paused' if self.interrupted else f'running {active}' if active else 'queued')
                     notes.append(f"{row['algo']} {row['saved']}/{row['total']} {state}")
-            return Group(Text('LQR structured: ' + '; '.join(notes)) if notes else Text(''), table)
+            return Group(Text('LQR structured: ' + '; '.join(notes)) if notes else Text(''), table,
+                         Text('\n'.join(self.resource_lines), style='#8b949e'),
+                         Text('\n'.join(dict.fromkeys(self.waiting_reasons.values())), style='#8b949e'))
 
     def __enter__(self):
         if self.console.is_terminal:

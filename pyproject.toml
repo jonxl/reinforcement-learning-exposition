@@ -12,6 +12,7 @@ dependencies = [
 
 [project.optional-dependencies]
 lq = ["numba==0.68.1"]
+slides = ["python-pptx>=1.0"]
 
 [dependency-groups]
 dev = [

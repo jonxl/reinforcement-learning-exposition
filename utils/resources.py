@@ -9,11 +9,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
 import os
-import threading
+import time
 
-import torch
-
-from utils.gpu import memory_available
+from utils import gpu
 
 GiB = 1024**3
 MiB = 1024**2
@@ -23,6 +21,28 @@ MiB = 1024**2
 class MemoryNeed:
     ram: int
     gpu: int = 0
+
+
+@dataclass(frozen=True)
+class BatchMemory:
+    """Planning components, not measured allocations."""
+    baseline: MemoryNeed
+    cache: MemoryNeed
+    storage: MemoryNeed
+    temporary: MemoryNeed
+
+    @property
+    def ram(self):
+        return sum(part.ram for part in (self.baseline, self.cache, self.storage, self.temporary))
+
+    @property
+    def gpu(self):
+        return sum(part.gpu for part in (self.baseline, self.cache, self.storage, self.temporary))
+
+    def additional(self, baseline=MemoryNeed(0)):
+        # Only startup baseline is proven reusable. Never credit arbitrary idle heaps.
+        return MemoryNeed(self.ram-min(self.baseline.ram, baseline.ram),
+                          self.gpu-min(self.baseline.gpu, baseline.gpu))
 
 
 @dataclass(frozen=True)
@@ -72,7 +92,7 @@ def read_snapshot(device):
                 pass
     free_gpu = total_gpu = 0
     if device != 'cpu':
-        free_gpu, total_gpu = memory_available(device)
+        free_gpu, total_gpu = gpu.memory_available(device)
     return Snapshot(available,total,free_gpu,total_gpu)
 
 
@@ -99,10 +119,21 @@ def estimate_batch(algo, problem, cfg, count, device):
         capacity = min(getattr(cfg,'replay_capacity',cfg.total_steps),cfg.total_steps)
         host += 8*capacity*(count*(2*n+m+1)+1)
         if neural:
-            h, z = cfg.hidden_size, cfg.latent_dim
-            networks = 8+2*cfg.num_critics
-            tensor = count*8*networks*(h*h+2*h*(z+m+cfg.num_bins))*8
-            tensor += count*8*cfg.candidates*cfg.horizon*h*networks*8
+            h, z, e, k = cfg.hidden_size, cfg.latent_dim, cfg.encoder_dim, cfg.num_critics
+            def parameters(dims, normalized=False):
+                return sum((a+1)*b + (2*b if i < len(dims)-2 or normalized else 0)
+                           for i,(a,b) in enumerate(zip(dims,dims[1:])))
+            encoder = parameters((n,e,z), True)
+            dynamics = parameters((z+m,h,h,z), True)
+            head = parameters((z+m,h,h,cfg.num_bins))
+            actor = parameters((z,h,h,2*m))
+            online = encoder+dynamics+(k+1)*head+actor
+            width = 8 if cfg.precision == 'float64' or (cfg.precision == 'auto' and device == 'cpu') else 4
+            # Weights, gradients, Adam moments and optimizer temporaries; target critics.
+            tensor = count*width*(8*online+k*head)
+            training = cfg.batch_size*(cfg.horizon+1)*(e+z+2*h*(k+3))*12
+            planning = cfg.eval_streams*cfg.candidates*(z+2*h*(k+3))*4
+            tensor += count*width*max(training, planning)
     elif algo.startswith('ppo'):
         samples = cfg.horizon*cfg.n_envs
         host += 8*count*samples*(2*n+m+12)*3
@@ -113,7 +144,11 @@ def estimate_batch(algo, problem, cfg, count, device):
     gpu = int(1.5*tensor)+512*MiB if neural and device != 'cpu' else 0
     if neural and device == 'cpu':
         host += int(1.5*tensor)
-    return MemoryNeed(int(1.25*host),gpu)
+    baseline = MemoryNeed(512*MiB, 256*MiB if gpu else 0)
+    cache = MemoryNeed(512*MiB if neural else 0, 0)
+    storage = MemoryNeed(max(0, host-baseline.ram-cache.ram), tensor if gpu else 0)
+    temporary = MemoryNeed(int(1.25*host)-host, max(0, gpu-baseline.gpu-storage.gpu))
+    return BatchMemory(baseline, cache, storage, temporary)
 
 
 def worker_record(path):
@@ -133,27 +168,52 @@ def resident_bytes(pid):
     return 0
 
 
-def measured_batch(function, args, path, device):
-    """Publish worker allocation observations without changing training results."""
-    stop = threading.Event()
-    def sample():
-        used = torch.cuda.memory_reserved(device) if device != 'cpu' else 0
-        record = dict(pid=os.getpid(),gpu_reserved=used)
-        temporary = Path(path+'.tmp')
-        temporary.write_text(json.dumps(record))
-        temporary.replace(path)
-    def heartbeat():
-        while not stop.wait(1):
-            sample()
-    sample()
-    thread = threading.Thread(target=heartbeat,daemon=True)
-    thread.start()
-    try:
-        return function(*args)
-    finally:
-        stop.set()
-        thread.join()
-        sample()
+def descendant_pids(pid):
+    """Include children created from any worker thread (e.g. compiler pools)."""
+    found, pending = set(), [pid]
+    while pending:
+        current = pending.pop()
+        if current in found:
+            continue
+        found.add(current)
+        for path in Path(f'/proc/{current}/task').glob('*/children'):
+            try:
+                pending.extend(int(p) for p in path.read_text().split())
+            except OSError:
+                pass
+    return found
+
+
+def process_tree_memory(pid):
+    """Proportional resident bytes, including descendants; zero if unreadable.
+
+    Do not fall back to RSS for admission credits: shared pages could be counted
+    several times. Missing observations therefore reserve the full estimate.
+    """
+    total = 0
+    for child in descendant_pids(pid):
+        try:
+            for line in Path(f'/proc/{child}/smaps_rollup').read_text().splitlines():
+                if line.startswith('Pss:'):
+                    total += int(line.split()[1])*1024
+        except OSError:
+            pass
+    return total
+
+
+def fresh_record(path, max_age=5):
+    record = worker_record(path)
+    if time.monotonic()-record.get('time', float('-inf')) > max_age:
+        return {}
+    return record
+
+
+def publish_worker(path, device):
+    """Small atomic heartbeat; parent measures host memory including descendants."""
+    record = dict(pid=os.getpid(), time=time.monotonic(), **gpu.worker_memory(device))
+    temporary = Path(str(path)+'.tmp')
+    temporary.write_text(json.dumps(record))
+    temporary.replace(path)
 
 
 class ResourceController:
@@ -161,29 +221,32 @@ class ResourceController:
         self.directory = TemporaryDirectory(prefix='rl-resource-')
         self.running = {}
         self.counter = 0
+        self.last_snapshot = {}
 
-    def check(self, need, device):
+    def growth(self, device):
         ram_growth = gpu_growth = 0
         for cost, target, path in self.running.values():
-            record = worker_record(path)
-            # Reserve only the unallocated part; current usage is already reflected
-            # by MemAvailable / CUDA mem_get_info. Missing heartbeat reserves all.
-            resident = resident_bytes(record.get('pid',-1))
-            ram_growth += max(0,cost.ram-resident)
+            record = fresh_record(path)
+            resident = process_tree_memory(record['pid']) if record else 0
+            ram_growth += max(0, cost.ram-resident)
             if target == device:
-                gpu_growth += max(0,cost.gpu-record.get('gpu_reserved',0))
-        return check_resources(need,read_snapshot(device),MemoryNeed(ram_growth,gpu_growth))
+                gpu_growth += max(0, cost.gpu-record.get('gpu_reserved', 0))
+        return MemoryNeed(ram_growth, gpu_growth)
 
-    def reserve(self, token, need, device):
+    def check(self, need, device, baseline=MemoryNeed(0)):
+        additional = need.additional(baseline) if isinstance(need, BatchMemory) else need
+        snapshot = read_snapshot(device)
+        self.last_snapshot[device] = snapshot
+        return check_resources(additional, snapshot, self.growth(device))
+
+    def reserve(self, token, need, device, path=None):
         self.counter += 1
-        path = str(Path(self.directory.name)/f'{self.counter}.json')
-        self.running[token] = (need,device,path)
+        path = path or str(Path(self.directory.name)/f'{self.counter}.json')
+        self.running[token] = (need, device, path)
         return path
 
     def release(self, token):
-        entry = self.running.pop(token,None)
-        if entry:
-            Path(entry[2]).unlink(missing_ok=True)
+        self.running.pop(token, None)
 
     def close(self):
         self.directory.cleanup()

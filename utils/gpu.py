@@ -137,3 +137,20 @@ def select_devices(request, *, supports_gpu=True, label='algorithm'):
 def memory_available(device):
     """Driver-visible free/total bytes; PyTorch supports CUDA and ROCm here."""
     return tuple(int(value) for value in torch.cuda.mem_get_info(device))
+
+
+def worker_memory(device):
+    """Allocator observations for one CUDA/ROCm worker; CPU needs no probing."""
+    if device == 'cpu':
+        return dict(gpu_allocated=0, gpu_reserved=0, gpu_peak_allocated=0)
+    return dict(gpu_allocated=int(torch.cuda.memory_allocated(device)),
+                gpu_reserved=int(torch.cuda.memory_reserved(device)),
+                gpu_peak_allocated=int(torch.cuda.max_memory_allocated(device)))
+
+
+def release_worker_cache(device):
+    """Release unused device allocations after batch objects have been collected."""
+    if device != 'cpu':
+        with torch.cuda.device(device):
+            torch.cuda.synchronize(device)
+            torch.cuda.empty_cache()

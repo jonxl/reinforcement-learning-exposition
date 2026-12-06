@@ -24,7 +24,7 @@ def small_config(name):
         common.update(horizon=2,warmup=4,update_every=2,episode_length=8,
                       candidates=4,elites=2,prior_candidates=1,iterations=1,eval_streams=2)
         if name.endswith('nn'):
-            common.update(batch_size=2,hidden_size=8,latent_dim=4,num_bins=21,num_critics=2)
+            common.update(batch_size=2,hidden_size=8,latent_dim=4, encoder_dim=8, simnorm_dim=4, pretrain=False,num_bins=21,num_critics=2)
         else:
             common['batch'] = 2
     else:

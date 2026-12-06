@@ -47,7 +47,10 @@ python scripts/run.py matched-lq \
 
 This is a substantial experiment: 280 million training interactions, plus
 evaluation. For a smaller trial, use `--seeds 3 --steps 10000 --checkpoints 5`.
-Choose a fresh output directory for each experiment.
+Choose a fresh output directory for each experiment. TD3-NN uses 10,000 warm-up
+interactions, so the small trial exercises collection/evaluation but does not train
+its networks; use a larger budget to assess learning. TD-MPC2-NN uses the default
+5M architecture, so even small seed counts involve substantial computation.
 
 Open `results/all_algorithms/benchmark_report/index.html` to browse the results.
 To rebuild the report and compile its LaTeX draft:
@@ -75,8 +78,9 @@ python scripts/run.py suite \
   --out results/nonlinear_suite
 ```
 
-All four listed variants support this suite; structured `td-mpc2-lg` supports
-only bounded scalar LQR. For a small trial, use
+All seven registered variants support these scalar-action suite problems, including
+the vector structured `td-mpc2-lg` implementation. See [algorithm settings](docs/algos.md)
+for network sizes, actor/critic counts, and learning defaults. For a small trial, use
 `--count 1 --seeds 2 --steps 4096 --checkpoints 4` and a fresh output directory.
 The full command uses about 180 million training interactions, plus evaluation.
 
@@ -101,9 +105,25 @@ Linear-Gaussian PPO: individual runs vary, while the mean reaches a much smaller
 These are historical illustrations from the [first LQR experiment](notes/numerical-experiments/first-ppo-lqr-baseline/first-ppo-lqr-baseline-test.pdf):
 40 seeds per algorithm, one million training steps per seed, discount 0.99, and
 unbounded scalar LQR. The PPO figure uses the original linear-Gaussian implementation.
-They are separate from the bounded five-algorithm experiment above.
+They are separate from the bounded seven-algorithm experiment above.
+
+## Fixed comparison and resume
+
+```sh
+python scripts/run.py compare-all results/full_comparison
+python scripts/run.py inspect results/full_comparison
+python scripts/run.py resume results/full_comparison
+```
+
+This fixes 256 seeds and one million interactions per algorithm/problem: all seven
+algorithms on bounded LQR, and Monte Carlo plus the three neural algorithms on ten
+NLQR problems. A shared queue schedules batches subject to memory availability.
+Resume reuses completed compatible seed batches; interrupted batches restart.
+See [saved results and reruns](docs/usage.md#saved-results-and-reruns).
 
 ## Guides
+
+- [Algorithm settings](docs/algos.md): current architectures, actor/critic counts, complete defaults, profiles and paper references.
 
 - [Running experiments](docs/usage.md): algorithms, problems, seeds, budgets, CPU/GPU, and saved data.
 - [Reading the graphs](docs/reading-the-graphs.md): single runs, averages, uncertainty, and limiting arguments.

@@ -1,6 +1,6 @@
 # Creating numerical-experiment reports
 
-[README](../README.md) · [Running experiments](usage.md) · [Reading the graphs](reading-the-graphs.md)
+[README](../README.md) · [Algorithm settings](algos.md) · [Running experiments](usage.md) · [Reading the graphs](reading-the-graphs.md)
 
 ## Generate and rebuild a benchmark report
 
@@ -8,9 +8,9 @@
 from saved data without retraining:
 
 ```sh
-uv run main.py report results/all_algorithms
+python scripts/run.py report results/all_algorithms
 # For the nonlinear suite:
-uv run main.py report results/nonlinear_suite
+python scripts/run.py report results/nonlinear_suite
 ```
 
 These paths refer to the experiments in the [usage guide](usage.md). Each produces:
@@ -38,8 +38,26 @@ HTML and LaTeX.
 Use an explicit report directory to keep a separate generated version:
 
 ```sh
-uv run main.py report results/all_algorithms --out results/report_draft
+python scripts/run.py report results/all_algorithms --out results/report_draft
 ```
+
+## Algorithm configuration in reports
+
+[Algorithm settings](algos.md) lists the current defaults. For an existing report,
+use the saved `meta.json` configuration and `report.json` training configuration,
+not the current defaults. Report regeneration reads saved arrays; it does not
+resize networks, retrain policies, or upgrade historical implementations.
+
+Record architecture, actor/critic counts, learning settings, profile overrides,
+precision, `implementation_version`, and the problem discount when describing a
+run. A seed batch contains independent models; its size is not the replay batch
+size or the number of actors in one agent. Runs with different architecture or
+training settings should be identified as separate configurations.
+
+For a fixed `compare-all` directory, `python scripts/run.py report ROOT` rebuilds
+the grouped LQR/NLQR report under `ROOT/report/`. Its input suites retain their
+own manifests and raw runs. Resume checks configuration compatibility before
+reusing completed batches; see [saved results](usage.md#saved-results-and-reruns).
 
 ## LaTeX and PDF output
 
@@ -90,7 +108,7 @@ To rebuild this style of report, replace the paths below with the run directorie
 printed by `run` or the algorithm subdirectories produced by `crude`:
 
 ```sh
-uv run main.py report "path/to/monte_carlo_run" "path/to/ppo_run" \
+python scripts/run.py report "path/to/monte_carlo_run" "path/to/ppo_run" \
   --out results/fixed_problem_report
 ```
 
@@ -133,7 +151,7 @@ separately archived `output/pdf/ppo-tdmpc2-lq-comparison.pdf` automatically.
 To import the historical raw comparison into the common report format:
 
 ```sh
-uv run main.py report results/lq_comparison
+python scripts/run.py report results/lq_comparison
 ```
 
 This writes converted data and reports under `results/lq_comparison/unified/`.

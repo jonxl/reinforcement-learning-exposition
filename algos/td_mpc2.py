@@ -15,6 +15,8 @@ from dataclasses import dataclass, asdict
 import copy
 import time
 
+from scipy.special import ndtr, ndtri
+
 from torch import nn
 from torch.nn import functional as F
 import numpy as np
@@ -153,8 +155,8 @@ class EpisodeReplay:
 # multistep consistency, two-hot symlog losses, actor updates and target critics.
 #
 # This is a CPU/CUDA benchmark implementation (float64 on CPU, float32 on CUDA by default),
-# not an upstream reproduction.
-# It uses the problem discount, tanh MLPs, all-critic means for planning, and cost
+# with the paper's default 5M architecture and training settings.
+# Benchmark adaptations retain the problem discount and cost
 # minimization. On unbounded tasks proposals are unsquashed (no actuator bound is
 # added to the problem); bounded tasks use a squashed/scaled prior and planner.
 # Only observations, physical actions and costs enter learning. Exact references
@@ -166,23 +168,31 @@ class EpisodeReplay:
 class NNConfig:
     device: str = "cpu"
     precision: str = "auto"  # network dtype: auto = float32 on CUDA, float64 on CPU
-    hidden_size: int = 64  # Match PPO's hidden width; each MLP has two hidden layers.
-    latent_dim: int = 16
+    hidden_size: int = 512  # Appendix H, default 5M single-task model.
+    encoder_dim: int = 256
+    latent_dim: int = 512
+    simnorm_dim: int = 8
+    critic_dropout: float = .01
+    encoder_lr: float = 1e-4  # Table 8 (released code uses 0.3 * lr).
+    log_std_min: float = -10.
+    log_std_max: float = 2.
+    implementation_version: str = "paper-v1"
     num_critics: int = 5
     num_bins: int = 101
-    value_limit: float = 20.
+    value_limit: float = 10.
     horizon: int = 3
-    candidates: int = 32
-    elites: int = 8
-    prior_candidates: int = 4
-    iterations: int = 3
+    candidates: int = 512
+    elites: int = 64
+    prior_candidates: int = 24
+    iterations: int = 6
     min_std: float = .05
     max_std: float = 2.
     temperature: float = .5
-    batch_size: int = 32
-    replay_capacity: int = 100000
-    warmup: int = 256
-    update_every: int = 16
+    batch_size: int = 256
+    replay_capacity: int = 1000000
+    warmup: int | None = None  # max(5 * episode_length, 1000), Appendix H.
+    pretrain: bool = True  # One update per seed transition before online learning.
+    update_every: int = 1
     episode_length: int = 500
     lr: float = 3e-4
     tau: float = .01
@@ -197,20 +207,26 @@ class NNConfig:
     eval_horizon: int = envs.EVAL_HORIZON
     eval_streams: int = 3
 
+    @property
+    def seed_steps(self):
+        return max(5*self.episode_length, 1000) if self.warmup is None else self.warmup
+
     def validate(self):
-        positive = (self.hidden_size, self.latent_dim, self.horizon, self.candidates, self.iterations,
+        positive = (self.hidden_size, self.encoder_dim, self.simnorm_dim, self.latent_dim, self.horizon, self.candidates, self.iterations,
                     self.batch_size, self.replay_capacity, self.update_every, self.episode_length,
                     self.total_steps, self.n_checkpoints, self.eval_horizon, self.eval_streams)
-        if min(positive) < 1 or self.latent_dim % 4 or self.num_critics < 2 or self.num_bins < 3:
-            raise ValueError('Positive sizes, latent_dim divisible by 4, >=2 critics and >=3 bins required')
+        if min(positive) < 1 or self.latent_dim % self.simnorm_dim or self.num_critics < 2 or self.num_bins < 3:
+            raise ValueError('Positive sizes, latent_dim divisible by simnorm_dim, >=2 critics and >=3 bins required')
         if not (1 <= self.elites <= self.candidates and 0 <= self.prior_candidates <= self.candidates):
             raise ValueError('Invalid planner candidate counts')
-        if self.horizon > min(self.replay_capacity, self.episode_length) or self.warmup < self.horizon:
+        if self.horizon > min(self.replay_capacity, self.episode_length) or self.seed_steps < self.horizon:
             raise ValueError('Replay, episodes and warmup must accommodate the planning horizon')
         if not (0 < self.tau <= 1 and 0 < self.rho <= 1 and 0 < self.min_std <= self.max_std):
             raise ValueError('Invalid target update, temporal weight, or proposal standard deviation')
         if min(self.lr, self.value_limit, self.grad_clip, self.temperature) <= 0:
             raise ValueError('Optimizer, value support and temperature must be positive')
+        if not 0 <= self.critic_dropout < 1 or self.encoder_lr <= 0 or self.log_std_min >= self.log_std_max:
+            raise ValueError('Invalid dropout, encoder learning rate, or policy standard deviation range')
         if self.precision not in networks.PRECISIONS:
             raise ValueError(f'precision must be one of {networks.PRECISIONS}')
 
@@ -246,47 +262,109 @@ def soft_ce(logits, target, cfg):
 
 
 class SimNorm(nn.Module):
+    def __init__(self, dim=8):
+        super().__init__()
+        self.dim = dim
+
     def forward(self, x):
-        return x.reshape(*x.shape[:-1], -1, 4).softmax(-1).reshape_as(x)
+        return x.reshape(*x.shape[:-1], -1, self.dim).softmax(-1).reshape_as(x)
 
 
-def mlp(n_in, n_out, cfg, rng, normalized=False, zero_output=False, dtype=DTYPE):
+class NormedMLP(nn.Module):
+    """Appendix H MLP with independent parameters and dropout streams per seed.
+
+    Linear -> optional dropout -> LayerNorm -> Mish; normalized output layers
+    use SimNorm instead of Mish. Reward, policy and Q outputs remain linear.
+    """
+    def __init__(self, sizes, rngs, cfg, *, normalized=False, zero_output=False,
+                 dropout=0., dtype=DTYPE):
+        super().__init__()
+        self.sizes, self.normalized = tuple(sizes), normalized
+        self.simnorm_dim, self.dropout = cfg.simnorm_dim, dropout
+        self.layers = nn.ParameterList()
+        self.dropout_rngs = None
+        for i, (n_in, n_out) in enumerate(zip(sizes[:-1], sizes[1:])):
+            # Official trunc_normal_(std=.02, a=-2, b=2); inverse CDF preserves
+            # seed independence and the same truncated-normal distribution.
+            w = np.clip(.02*ndtri(np.stack([r.uniform(ndtr(-100.), ndtr(100.), (n_out,n_in)) for r in rngs])), -2., 2.)
+            if zero_output and i == len(sizes)-2:
+                w.fill(0)
+            values = [w, np.zeros((len(rngs),n_out))]
+            if i < len(sizes)-2 or normalized:
+                values += [np.ones((len(rngs),n_out)), np.zeros((len(rngs),n_out))]
+            self.layers.extend(nn.Parameter(torch.as_tensor(v, dtype=dtype, device=cfg.device)) for v in values)
+
+    def forward_parameters(self, params, x, rngs=None):
+        shape = x.shape
+        h = x.reshape(shape[0], -1, shape[-1])
+        offset = 0
+        for i in range(len(self.sizes)-1):
+            w, b = params[offset:offset+2]
+            offset += 2
+            h = torch.baddbmm(b[:, None], h, w.transpose(-1,-2))
+            if i == 0 and self.training and self.dropout:
+                if rngs is None:
+                    raise RuntimeError('Training dropout requires per-seed random streams')
+                mask = np.stack([r.random(h.shape[1:]) >= self.dropout for r in rngs])
+                h = h * torch.as_tensor(mask, dtype=h.dtype, device=h.device)/(1-self.dropout)
+            if i < len(self.sizes)-2 or self.normalized:
+                gain, bias = params[offset:offset+2]
+                offset += 2
+                h = F.layer_norm(h, (h.shape[-1],)) * gain[:, None] + bias[:, None]
+                if i == len(self.sizes)-2:
+                    h = h.reshape(*h.shape[:-1], -1, self.simnorm_dim).softmax(-1).reshape_as(h)
+                else:
+                    h = F.mish(h)
+        return h.reshape(*shape[:-1], h.shape[-1])
+
+    def forward(self, x):
+        return self.forward_parameters(self.layers, x, self.dropout_rngs)
+
+
+def mlp(n_in, n_out, cfg, rng, normalized=False, zero_output=False, dtype=DTYPE,
+        encoder=False, dropout=0.):
     rngs = [rng] if isinstance(rng, np.random.Generator) else rng
-    layers = networks.MLP(rngs, (n_in, cfg.hidden_size, cfg.hidden_size, n_out),
-                          initialization='normal', zero_output=zero_output, device=cfg.device, dtype=dtype)
-    return nn.Sequential(layers, SimNorm()) if normalized else layers
+    hidden = (cfg.encoder_dim,) if encoder else (cfg.hidden_size, cfg.hidden_size)
+    return NormedMLP((n_in, *hidden, n_out), rngs, cfg, normalized=normalized,
+                     zero_output=zero_output, dropout=dropout, dtype=dtype)
 
 
 class Ensemble(nn.Module):
-    """K independent MLPs per seed evaluated as one batched network.
-
-    Members are built (and their weights drawn) exactly as K separate MLPs, then stacked:
-    parameters (seed, member, ...). Output (seed, member, ..., out); seeds never mix.
-    """
+    """Five separate critics, vectorized over seed and ensemble dimensions."""
     def __init__(self, members):
         super().__init__()
         self.layers = nn.ParameterList([nn.Parameter(torch.stack([p.detach() for p in group], 1))
                                         for group in zip(*(m.layers for m in members))])
+        # Forward specification without registering another set of parameters.
+        self.spec = members[0]
+        self.spec.layers = nn.ParameterList()
+        self.dropout_rngs = None
 
     def forward(self, x):
         M, K = self.layers[0].shape[:2]
-        h = x.reshape(M, 1, -1, x.shape[-1]).expand(M, K, -1, -1).reshape(M * K, -1, x.shape[-1])
-        params = [p.reshape(M * K, *p.shape[2:]) for p in self.layers]
-        params = [p.transpose(-1, -2) if i % 2 == 0 else p for i, p in enumerate(params)]
-        out = networks.mlp(params, h)
+        h = x.reshape(M, 1, -1, x.shape[-1]).expand(M, K, -1, -1).reshape(M*K, -1, x.shape[-1])
+        params = [p.reshape(M*K, *p.shape[2:]) for p in self.layers]
+        rngs = None if self.dropout_rngs is None else [r for r in self.dropout_rngs for _ in range(K)]
+        out = self.spec.forward_parameters(params, h, rngs)
         return out.reshape(M, K, *x.shape[1:-1], out.shape[-1])
 
 
 class WorldModel(nn.Module):
     def __init__(self, n_state, n_action, cfg, rng, dtype=DTYPE):
         super().__init__()
-        self.encoder = mlp(n_state,cfg.latent_dim,cfg,rng,normalized=True,dtype=dtype)
+        self.encoder = mlp(n_state,cfg.latent_dim,cfg,rng,normalized=True,dtype=dtype,encoder=True)
         self.dynamics = mlp(cfg.latent_dim+n_action,cfg.latent_dim,cfg,rng,normalized=True,dtype=dtype)
         self.cost = mlp(cfg.latent_dim+n_action,cfg.num_bins,cfg,rng,zero_output=True,dtype=dtype)
         self.actor = mlp(cfg.latent_dim,2*n_action,cfg,rng,dtype=dtype)
-        self.critics = Ensemble([mlp(cfg.latent_dim+n_action,cfg.num_bins,cfg,rng,zero_output=True,dtype=dtype)
-                                 for _ in range(cfg.num_critics)])
+        self.critics = Ensemble([mlp(cfg.latent_dim+n_action,cfg.num_bins,cfg,rng,zero_output=True,
+                                   dtype=dtype,dropout=cfg.critic_dropout) for _ in range(cfg.num_critics)])
         self.target_critics = copy.deepcopy(self.critics).requires_grad_(False)
+        self.eval()
+
+    def train(self, mode=True):
+        super().train(mode)
+        self.target_critics.eval()
+        return self
 
     def model_parameters(self):
         return [p for module in (self.encoder,self.dynamics,self.cost,self.critics) for p in module.parameters()]
@@ -300,46 +378,64 @@ class NNLearner:
         seeds = [seed] if self.single else list(seed)
         self.count = len(seeds)
         self.cfg, self.gamma, self.bound, self.n_action = cfg, gamma, bound, n_action
-        self.streams = SeedStreams(seeds, ('init', 'collect', 'replay', 'update'))
+        self.streams = SeedStreams(seeds, ('init', 'collect', 'replay', 'update', 'dropout'))
         self.device = torch.device(cfg.device)
         self.dtype = networks.resolve_dtype(self.device, cfg.precision)
         self.model = WorldModel(n_state, n_action, cfg, self.streams['init'], self.dtype).to(self.device)
-        self.model_opt = TorchAdam(self.model.model_parameters(), cfg.lr)
-        self.actor_opt = TorchAdam(list(self.model.actor.parameters()), cfg.lr)
+        self.model.critics.dropout_rngs = self.streams['dropout']
+        self.encoder_params = list(self.model.encoder.parameters())
+        self.other_params = [p for module in (self.model.dynamics,self.model.cost,self.model.critics)
+                             for p in module.parameters()]
+        self.encoder_opt = TorchAdam(self.encoder_params, cfg.encoder_lr)
+        self.model_opt = TorchAdam(self.other_params, cfg.lr)
+        self.actor_opt = TorchAdam(list(self.model.actor.parameters()), cfg.lr, eps=1e-5)
+        self.planning_iterations = cfg.iterations + 2*int(n_action >= 20)
         # Warm start of the training planner, (seed, stream = 1, horizon, action).
         self.mean = torch.zeros((self.count, 1, cfg.horizon, n_action), dtype=self.dtype, device=self.device)
         self.scale = torch.ones(self.count, dtype=self.dtype, device=self.device)
         self.updates = np.zeros(self.count, dtype=int)
         self.alive = np.ones(self.count, dtype=bool)
         c = cfg  # normals one plan consumes per stream, in the order the planner uses them
-        self.plan_normals = (c.horizon*c.prior_candidates + c.iterations*c.candidates*(c.horizon+1))*n_action
+        self.plan_normals = (c.horizon*c.prior_candidates + self.planning_iterations*c.candidates*(c.horizon+1))*n_action + 2*self.planning_iterations
 
     def tensor(self, x):
         return torch.as_tensor(x, dtype=self.dtype, device=self.device)
 
     def prior(self, z, rngs=None, eps=None):
         mean, raw_std = self.model.actor(z).chunk(2, -1)
-        log_std = -5 + 7 * torch.sigmoid(raw_std)
+        log_std = self.cfg.log_std_min + .5*(self.cfg.log_std_max-self.cfg.log_std_min)*(raw_std.tanh()+1)
         if eps is None:
             eps = self.tensor(draw(rngs, 'standard_normal', mean.shape[1:]))
         raw = mean + log_std.exp() * eps
         logp = (-.5 * eps.square() - log_std - .5 * np.log(2*np.pi)).sum(-1)
         if self.bound is None:
             return raw, logp
-        logp = logp - (2*(np.log(2)-raw-F.softplus(-2*raw))).sum(-1) - self.n_action*np.log(self.bound)
-        return self.bound * raw.tanh(), logp
+        logp = logp - torch.log(F.relu(1-raw.tanh().square())+1e-6).sum(-1)
+        return raw.tanh(), logp
 
     def q(self, z, u, target=False):
         net = self.model.target_critics if target else self.model.critics
         # (seed, critic, ...); reductions over critics never cross seeds.
         return decode(net(torch.cat([z, u], -1)), self.cfg.value_limit)
 
-    def _step(self, loss, parameters, optimizer):
+    def q_pair(self, z, u, rngs):
+        values = self.q(z, u)
+        pair = draw(rngs, 'choice', self.cfg.num_critics, size=2, replace=False)
+        return values[torch.arange(self.count, device=self.device)[:, None],
+                      torch.as_tensor(pair, device=self.device)]
+
+    def _step(self, loss, parameters, optimizer, encoder=False):
         grads = torch.autograd.grad(loss.sum(), parameters)
         ok = finite(loss[:, None]) & networks.finite_by_seed(grads)
         self.alive &= ok.cpu().numpy()
-        optimizer.step(networks.clip_by_seed(grads, self.cfg.grad_clip, eps=1e-6),
-                       torch.as_tensor(self.alive, device=self.device))
+        grads = networks.clip_by_seed(grads, self.cfg.grad_clip, eps=1e-6)
+        mask = torch.as_tensor(self.alive, device=self.device)
+        if encoder:
+            split = len(self.encoder_params)
+            self.encoder_opt.step(grads[:split], mask)
+            optimizer.step(grads[split:], mask)
+        else:
+            optimizer.step(grads, mask)
 
     def update(self, x, u, cost):
         c, H = self.cfg, self.cfg.horizon
@@ -347,6 +443,9 @@ class NNLearner:
             x, u, cost = (t.unsqueeze(0) for t in (x, u, cost))
         x, u, cost = (t.to(self.device, self.dtype) for t in (x, u, cost))
         rngs = self.streams['update']
+        if self.bound is not None:
+            u = u / self.bound
+        self.model.eval()
         with torch.no_grad():
             next_z = self.model.encoder(x[:, :, 1:])
             next_u, _ = self.prior(next_z, rngs)
@@ -354,6 +453,7 @@ class NNLearner:
             q = self.q(next_z, next_u, target=True)
             targets = cost + self.gamma * q[torch.arange(self.count, device=self.device)[:, None],
                                              torch.as_tensor(pair, device=self.device)].max(1).values
+        self.model.train()
         z = self.model.encoder(x[:, :, 0])
         zs = [z]
         loss = torch.zeros(self.count, dtype=self.dtype, device=self.device)
@@ -367,15 +467,15 @@ class NNLearner:
             loss = loss + c.rho**h * (c.consistency_weight*consistency+c.cost_weight*cost_loss+c.value_weight*value_loss)/H
             z = prediction
             zs.append(z)
-        self._step(loss, self.model.model_parameters(), self.model_opt)
+        self._step(loss, self.model.model_parameters(), self.model_opt, encoder=True)
         z = torch.stack(zs, dim=2).detach()
         self.model.critics.requires_grad_(False)
         try:
             action, logp = self.prior(z, rngs)
-            q = self.q(z, action).mean(1)
+            q = self.q_pair(z, action, rngs).mean(1)
             with torch.no_grad():
                 quantiles = torch.quantile(q[:, :, 0], self.tensor([.05, .95]), dim=1)
-                self.scale = .99*self.scale + .01*(quantiles[1]-quantiles[0]).clamp(min=1.)
+                self.scale = (1-c.tau)*self.scale + c.tau*(quantiles[1]-quantiles[0]).clamp(min=1.)
             weights = self.tensor(c.rho**np.arange(H+1))
             actor_loss = per_seed_mean((q/self.scale[:, None, None]+c.entropy*logp)*weights)
             self._step(actor_loss, list(self.model.actor.parameters()), self.actor_opt)
@@ -386,6 +486,7 @@ class NNLearner:
             for target, online in zip(self.model.target_critics.parameters(), self.model.critics.parameters()):
                 target.copy_(torch.where(mask.reshape((-1,)+(1,)*(target.ndim-1)),
                                          torch.lerp(target, online, c.tau), target))
+        self.model.eval()
         self.alive &= networks.finite_by_seed(list(self.model.parameters())).cpu().numpy()
         self.updates += self.alive
         if self.single and not self.alive[0]:
@@ -446,10 +547,10 @@ class NNLearner:
             u, _ = self.prior(z, eps=take(P, A).reshape(M, S*P, A))
             prior[:, :, :, h] = u.reshape(M, S, P, A)
             z = self.model.dynamics(torch.cat([z, u], -1))
-        for _ in range(c.iterations):
+        for iteration in range(self.planning_iterations):
             actions = mu[:, :, None] + std[:, :, None] * take(C, H, A)  # (seeds, S, C, H, m)
             if self.bound is not None:
-                actions = actions.clamp(-self.bound, self.bound)
+                actions = actions.clamp(-1., 1.)
             actions[:, :, :P] = prior
             flat = actions.reshape(M, S*C, H, A)
             z = initial[:, :, None].expand(M, S, C, -1).reshape(M, S*C, -1)
@@ -459,7 +560,15 @@ class NNLearner:
                 score += self.gamma**h * decode(self.model.cost(features), c.value_limit)
                 z = self.model.dynamics(features)
             u, _ = self.prior(z, eps=take(C, A).reshape(M, S*C, A))
-            score = (score + self.gamma**H * self.q(z, u).mean(1)).reshape(M, S, C)
+            values = self.q(z, u).reshape(M, c.num_critics, S, C).permute(0,2,1,3)
+            # Normal CDF gives independent uniforms without another global RNG.
+            pair_uniform = .5*(1+torch.erf(take(2)/np.sqrt(2.)))
+            first = (pair_uniform[...,0]*c.num_critics).long().clamp(max=c.num_critics-1)
+            second = (pair_uniform[...,1]*(c.num_critics-1)).long().clamp(max=c.num_critics-2)
+            second = second + (second >= first)
+            pair = torch.stack((first,second),-1)
+            terminal = values.gather(2,pair[...,None].expand(M,S,2,C)).mean(2)
+            score = score.reshape(M,S,C) + self.gamma**H * terminal
             valid = torch.isfinite(score).all(-1)
             # Failed seeds cannot poison selection or another seed's parameters.
             score = torch.where(valid[..., None], score, torch.zeros_like(score))
@@ -481,7 +590,7 @@ class NNLearner:
         action = torch.where(torch.isfinite(mu).all(-1).all(-1)[..., None], action, torch.full_like(action, float('nan')))
         mean.copy_(mu)
         if self.bound is not None:
-            action = action.clamp(-self.bound, self.bound)
+            action = self.bound * action.clamp(-1., 1.)
         return action
 
 
@@ -545,7 +654,7 @@ def train_nn(problem, seeds, cfg):
     for step in range(1, cfg.total_steps+1):
         telemetry.interactions(1,learner.alive)
         progress.update(seeds, step-1, cfg.total_steps, f'updates {learner.updates.max()}')
-        if step <= cfg.warmup:
+        if step <= cfg.seed_steps:
             bound = learner.bound or cfg.max_std
             action = draw(learner.streams['collect'], 'uniform', -bound, bound, problem.n_control)
         else:
@@ -559,9 +668,13 @@ def train_nn(problem, seeds, cfg):
         replay.add(x, action, cost, xp, episode)
         reward_window.add((-cost)[None], failed=~learner.alive)
         x = np.where(learner.alive[:, None], xp, 0.)
-        if learner.alive.any() and step >= cfg.warmup and (step-cfg.warmup) % cfg.update_every == 0:
-            learner.update(*replay.sample_seeds(learner.streams['replay'], cfg.batch_size, cfg.horizon,
-                                                learner.alive))
+        if learner.alive.any() and step >= cfg.seed_steps and (step-cfg.seed_steps) % cfg.update_every == 0:
+            updates = cfg.seed_steps if cfg.pretrain and step == cfg.seed_steps else 1
+            for _ in range(updates):
+                if not learner.alive.any():
+                    break
+                learner.update(*replay.sample_seeds(learner.streams['replay'], cfg.batch_size, cfg.horizon,
+                                                    learner.alive))
             reward_window.total[~learner.alive] = -np.inf
         telemetry.failure(step,~learner.alive,'nonfinite_training_update')
         if step % cfg.episode_length == 0:
@@ -578,7 +691,11 @@ def train_nn(problem, seeds, cfg):
     result['evaluation_protocol'] = dict(planner_streams=list(range(910000, 910000+cfg.eval_streams)),
         score='gap of mean cost over fixed planner streams', action_bound=getattr(problem, 'action_bound', None),
         neural_components=['encoder', 'dynamics', 'cost', 'actor', 'critics'],
-        implementation='Neural benchmark variant; tanh MLPs, problem discount, unsquashed proposals on unbounded tasks')
+        implementation='Paper 5M LayerNorm/Mish architecture; problem discount and cost convention; '
+                       'normalized bounded actions, unsquashed proposals on unbounded tasks',
+        reference='Hansen et al. 2024, Appendix H; upstream 57158282b46ebc5c329c5be9cfe2b0094126d1ca',
+        action_coordinates='normalized [-1,1]' if learner.bound is not None else 'unbounded physical',
+        planning_iterations=learner.planning_iterations)
     progress.update(seeds, cfg.total_steps, cfg.total_steps, f'updates {learner.updates.max()}')
     progress.finish(seeds)
     return result

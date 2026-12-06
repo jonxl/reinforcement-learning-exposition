@@ -41,10 +41,11 @@ uv run --extra lq main.py matched-lq --seeds 8 --steps 100000 --checkpoints 10 \
 Neural PPO, Monte Carlo and TD-MPC2-LQ are the defaults; linear PPO is optional.
 All methods use the fixed scalar plant, start, discount and applied action bound
 from the locked protocol. PPO still computes likelihoods for latent Gaussian
-samples; the environment clips the physical actions. Evaluation uses actual
-controllers and upper infinite-horizon cost bounds, not fitted-gain costs.
-The new neural-PPO configuration uses 250-step rollouts, eight environments and
-500-sample minibatches; other settings are saved in each run's metadata. Methods
+samples; the environment clips the physical actions. Evaluation uses actual controllers. The registered vector TD-MPC2 runner uses
+fixed-horizon planner rollouts; the separate scalar reproduction retains its
+certified tail bounds. Current neural PPO uses 2,048-step rollouts, one environment
+and 64-sample minibatches. See [current algorithm settings](../docs/algos.md);
+settings for the historical experiment above remain governed by its locked protocol. Methods
 have equal physical interaction budgets, not equal optimizer work or reset schedules.
 Training budgets must be multiples of 2000. TD warmup is 2500 interactions, so
 shorter runs test plumbing rather than learned planner performance.
@@ -66,7 +67,7 @@ the original results and published report are retained. The algorithm ID
 `ppo-lg-published` identifies the published PPO results. Rebuild any new matched
 experiment with `uv run main.py report results/matched_lq_new`.
 
-TD-MPC2-LQ currently supports only `lqr_bounded`. It is a 16-parameter scalar
-structural adaptation, not neural TD-MPC2. It is deliberately rejected by the
-generated two-state NLQR suite. Extending the model, planner and validation to
-those problems is separate work; the generated NLQR benchmark remains unchanged.
+The original scalar TD-MPC2-LQ reproduction supports only `lqr_bounded` and
+uses 16 learned parameters. The registered `td-mpc2-lg` variant uses the vector
+linear/quadratic implementation and also supports the generated NLQR suite.
+These are structured adaptations; neural TD-MPC2 is selected with `td-mpc2-nn`.

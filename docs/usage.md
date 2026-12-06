@@ -1,6 +1,6 @@
 # Running experiments
 
-[README](../README.md) · [Reading the graphs](reading-the-graphs.md) · [Creating reports](reports.md)
+[README](../README.md) · [Algorithm settings](algos.md) · [Reading the graphs](reading-the-graphs.md) · [Creating reports](reports.md)
 
 ## Install
 
@@ -61,7 +61,9 @@ Open `structured/benchmark_report/benchmark.pdf` and
 `neural/benchmark_report/benchmark.pdf` in the printed output directory.
 LaTeX sources (`benchmark.tex`) and HTML are also saved. PDF compilation
 requires `latexmk` and `pdflatex`; without them the sources remain available.
-These are single trajectories, not estimates of variation across seeds.
+These are single trajectories, not estimates of variation across seeds. The
+default 10,000-step TD3-NN run covers warm-up only; pass a larger step count to
+include learning.
 
 Optional arguments set a fresh output directory, steps (a multiple of 2,000),
 and neural execution device:
@@ -96,6 +98,9 @@ The full command uses 280 million training interactions plus evaluation. Try
 `--seeds 3 --steps 10000 --checkpoints 5 --out results/all_algorithms_trial`
 first for a smaller experiment. Matched budgets must be positive multiples
 of 2,000. Structured TD-MPC2 and TD3-LG start with 2,500 warmup interactions.
+TD-MPC2-NN also defaults to 2,500 via its episode-length heuristic; TD3-NN uses
+10,000. A TD3-NN run must exceed 10,000 interactions to update its networks.
+PPO-NN uses a final partial rollout to reach the requested budget exactly.
 
 The command automatically creates an HTML and LaTeX report under
 `results/all_algorithms/benchmark_report/`.
@@ -116,11 +121,12 @@ across problems. This allocates 180,224,000 training interactions plus evaluatio
 Suite budgets must be positive multiples of 512. For a small trial, use
 `--count 1 --seeds 2 --steps 4096 --checkpoints 4` and a fresh output path.
 
-Both neural algorithms default to two hidden layers of 64 units with tanh
-activations, including in this suite. This matches hidden width and depth, not
-total parameter count: TD-MPC2 retains its encoder, dynamics, cost, actor and
-five critics, with a 16-dimensional latent state. It remains a compact adaptation
-of TD-MPC2 rather than the upstream reference architecture.
+PPO-NN uses two 64-unit tanh hidden layers. TD3-NN uses 400–300 ReLU
+networks. TD-MPC2-NN uses the paper's default 5M architecture: a 256-wide
+encoder hidden layer, 512-dimensional latent state, 512–512 model/policy/critic
+hidden layers, LayerNorm + Mish, and five critics. Neural experiment profiles
+retain their dataclass learning defaults. See [algorithm settings](algos.md) for
+complete tables, including structured variants and profile overrides.
 
 `--generator-seed` fixes the problem collection; `--master-seed` fixes the training
 seed draws. `--profile moderate` is the default generator profile; `aggressive`
@@ -137,12 +143,13 @@ parameters and exact references.
 | `td-mpc2-nn` | Neural encoder, dynamics, cost model, actor prior, and distributional critics | Yes | Yes |
 | `td3-lg` | Deterministic linear actor and twin quadratic-feature critics (TD3) | Yes | Yes |
 | `td3-nn` | Deterministic neural actor (`b·tanh` when bounded) and twin neural critics, the paper's 400-300 ReLU networks (TD3) | Yes | Yes |
-| `td-mpc2-lg` | Scalar structured models and a linear-Gaussian actor prior | Yes | No |
+| `td-mpc2-lg` | Vector linear dynamics, quadratic cost/twin critics and a linear-Gaussian prior | Yes | Yes |
 
 The TD-MPC2 variants are project adaptations, not exact upstream reproductions.
 The neural variant uses the problem's discount and imposes no artificial action
-bounds on unbounded nonlinear problems. The structured variant supports only
-`lqr_bounded`. PPO variants differ in critic and implementation as well as actor.
+bounds on unbounded nonlinear problems. The registered structured variant supports vector LQR/NLQR; the historical
+`train_lg_scalar` reproduction entry point is restricted to `lqr_bounded`.
+Monte Carlo requires scalar actions. PPO variants differ in critic and implementation as well as actor.
 
 Legacy aliases remain accepted: `ppo` means `ppo-nn`; `ppo_linear` and `ppo-lq`
 mean `ppo-lg`; `tdmpc2_lq` and `td-mpc2-lq` mean `td-mpc2-lg`. Historical reports
@@ -235,8 +242,8 @@ runs; `--seed-batch-size` sets how many are stacked in each worker job.
 when they finish, and total workers are capped by the number of available batches.
 
 PPO and TD-MPC2 default to float32 neural calculations on GPU, float64 on CPU;
-`--set precision=float64` overrides this for those algorithms. TD3 currently uses
-float64 on either device. Environment calculations remain float64. GPU batch
+`--set precision=float64` overrides this for those algorithms. TD3 defaults to
+float64 on either device and accepts explicit `precision=float32` or `precision=auto`. Environment calculations remain float64. GPU batch
 size defaults were tuned on NVIDIA hardware and are not AMD performance claims;
 start with an explicit small batch such as 8. More workers and larger batches
 consume more memory and are not necessarily faster. Suites run algorithms and
@@ -258,25 +265,21 @@ avoid printing on every training step. Redirected output disables live bars.
 The seed counter describes completed computation. Each completed batch is also
 saved under `batches/`; the consolidated run is saved after all batches complete.
 
-The default CUDA seed batch is set per algorithm where measured throughput levels
-off: 1024 seeds for `ppo-nn` and 256 for `td-mpc2-nn` (`gpu_seed_batch` in
-`algos/families.py`). Each seed is an independent network on a leading seed axis,
-so a batch is one set of batched GPU calls; larger `--seeds` are split into such
-batches. Batches larger than eight seeds show one progress row per batch.
+The generic runner's default seed batch is 1024 for PPO-NN and 256 for TD3-NN
+and TD-MPC2-NN (`algos/families.py`). These are execution settings, not validated
+capacity guarantees for every architecture or device. The full TD-MPC2 model
+requires substantially more memory than compact ablations. Start with an explicit
+small seed batch and use memory diagnostics when sizing a run. The shared comparison
+queue estimates model, replay and temporary memory before admitting a batch; it
+does not automatically shrink a batch or retry an out-of-memory training failure.
+Batches larger than eight seeds show a single batch progress row.
 
-Neural networks run in float32 on CUDA and float64 on CPU by default
-(`--set precision=float64` forces float64 on the GPU; consumer GPUs run float64 at
-a small fraction of float32 speed). Environments, costs, gaps and replay stay
-float64 NumPy. Compare GPU runs with GPU runs: a float32 run is not bit-identical
-to a CPU run of the same seed.
-
-Measured on an RTX 3060 (nonlinear suite problem, per seed; old = float64, 16 seeds
-per batch): TD-MPC2-NN 4.35 s -> 0.22 s at 256 seeds; PPO-NN 192 ms -> 10 ms at
-1024 seeds. TD-MPC2-NN plans every evaluation stream in one batch and keeps the
-planner on the device, with one host transfer per environment step. Environment
-simulation stays on the CPU. Large batches need host memory for TD-MPC2 replay
-(about 5.6 MB per seed at the full 100k capacity). There is no automatic
-out-of-memory retry. Metadata records requested and actual execution devices.
+`compare-all`, `resume`, and `continue-comparison` use a shared queue across
+problems and algorithms, with defaults of 32 seeds per batch, at most 10 concurrent
+batches per GPU, and 4 CPU batches. `--seed-batch-size`, `--max-gpu-batches`
+(alias `--workers-per-gpu`), and `--cpu-workers` control these limits. Actual
+concurrency also depends on available memory. These defaults differ from the
+generic single-run GPU worker default of 1.
 
 ## Saved results and reruns
 
@@ -288,10 +291,31 @@ for another experiment. Each contains:
 - `<problem>/<algorithm>/meta.json`: configuration, seeds, reference, and execution metadata.
 - `benchmark_report/`: HTML, figures, statistics, and LaTeX source.
 
-The common runner saves after an entire algorithm run completes. It does not
-provide incremental persistence or training resume. Preserve raw `results/`
-directories when sharing an experiment: they are ignored by Git, and figures
-alone are insufficient to regenerate the analysis.
+Each completed seed batch is saved under `<problem>/<algorithm>/batches/`,
+including arrays and metadata. Consolidated algorithm results are written after
+all batches finish. Preserve raw `results/` directories when sharing experiments:
+they are ignored by Git, and figures alone cannot regenerate the analysis.
+
+The fixed comparison workflow supports starting, inspecting and resuming:
+
+```sh
+python scripts/run.py compare-all results/full_comparison
+python scripts/run.py inspect results/full_comparison
+python scripts/run.py resume results/full_comparison --seed-batch-size 8 --max-gpu-batches 2
+```
+
+It uses 256 seeds, one million interactions and 100 checkpoint intervals, with
+all seven algorithms on bounded LQR and Monte Carlo/PPO-NN/TD3-NN/TD-MPC2-NN on
+ten NLQR problems. To copy a compatible fixed comparison to a fresh continuation
+directory, use `continue-comparison SOURCE DESTINATION`; `--inspect` previews
+saved progress without copying or training.
+
+Resume reuses completed seed batches, not optimizer/replay snapshots within a
+partly trained seed. Interrupted batches restart. Saved configurations, seed IDs,
+problem parameters and requested budgets must match. Neural configurations include
+`implementation_version="paper-v1"`; old compact runs cannot be silently reused
+as corrected runs. Start a fresh comparison for incompatible settings. Existing
+results remain available for reporting with their original recorded settings.
 
 See [creating reports](reports.md) to rebuild outputs without retraining.
 
@@ -302,18 +326,21 @@ One file per algorithm family:
 | File | Contents |
 |---|---|
 | `algos/ppo.py` | PPO-NN (`NNConfig`, `train_nn`), PPO-LG (`LGConfig`, `train_lg`), the published linear PPO (`PublishedConfig`, `train_published`), and their shared training loop |
-| `algos/td_mpc2.py` | TD-MPC2-NN (`NNConfig`, `NNLearner`, `train_nn`), TD-MPC2-LG (`LQConfig`, `LQLearner`, `lq_plan`, `LGConfig`, `train_lg`), replay storage, and the certified bounded evaluator |
+| `algos/td_mpc2.py` | TD-MPC2-NN (`NNConfig`, `NNLearner`, `NormedMLP`, `train_nn`); vector TD-MPC2-LG (`LGConfig`, `VectorLQLearner`, `train_lg`); separate scalar reproduction and certified evaluator |
+| `algos/td3.py` | TD3-NN and TD3-LG configs, actors, twin critics, replay and training |
 | `algos/monte_carlo.py` | Tabular Monte Carlo control |
 | `algos/families.py` | Registry: each variant's module, config and train names, devices, GPU batch, presets, labels |
 | `utils/envs.py` | Control math, LQR/LQI/NLQR baselines, the energy NLQR family, bounded LQR, registry, simulator, scoring |
-| `utils/networks.py` | Independent per-seed MLPs, per-seed clipping and reductions, precision |
+| `utils/networks.py` | PPO tanh MLPs, shared per-seed clipping/reductions and precision; TD-MPC2 defines its own LayerNorm/Mish MLPs |
 | `utils/optim.py` | Shared NumPy and PyTorch Adam backends |
 | `utils/seeds.py` | Seed drawing, per-seed random streams, training reward window |
 | `utils/learning_curves.py` | Concentration bounds and learning-curve statistics |
 | `utils/graphs.py`, `utils/benchmarks.py` | Figures; suites, matched comparison and reports |
 | `utils/progress.py` | Terminal progress |
 | `utils/gpu.py` | Hardware environment setup, device detection and CPU fallback; independent of algorithms |
-| `utils/rollouts.py` | Run driver, worker scheduling, batch merging and persistence |
+| `utils/rollouts.py` | Run driver, batch merging and persistence |
+| `utils/scheduling.py`, `utils/resources.py` | Shared worker queue and memory-aware admission |
+| `utils/continuation.py` | Fixed comparison setup, inspection and completed-batch resume |
 
 A registered variant names its module (`backend`) and the config and train
 functions in it (`config_name`, `train_name`). Results carry a leading seed axis
@@ -323,7 +350,8 @@ Adding a learner still requires expressing its numerical operations with a seed
 axis; a scheduler cannot vectorize an arbitrary Python training loop.
 
 The bounded scalar evaluator retains its certified tail protocol separately from
-generic rollout evaluation. Structured TD-MPC2 training accepts an optional
-observer for historical checkpoint files, without depending on experiment scripts.
-Completed batch files preserve finished work after interruption, but automatic
-resume of an interrupted suite is not implemented.
+generic rollout evaluation. The historical scalar TD-MPC2 training path accepts an optional observer for
+checkpoint files, without depending on experiment scripts.
+Completed compatible batches can be reused by the fixed comparison resume
+workflow described above. The scalar reproduction retains its own historical
+checkpoint and evaluation protocol.

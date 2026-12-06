@@ -119,11 +119,63 @@ def continue_comparison(source, destination, device='auto', inspect_only=False, 
                 checkpoints=100,device=device,seed_batch_size=seed_batch_size,workers_per_gpu=1,
                 training_profile='matched',include_lqr_reference=False,prepare_only=True)
             staging.rename(destination/'nlqr')
-        groups = [suite_jobs(destination/group,device,seed_batch_size) for group in ('lqr','nlqr')]
-        # Alternating suites puts LQR and NLQR work into the shared queue together.
-        jobs = [job for pair in zip_longest(*groups) for job in pair if job is not None]
-        problem_count = len({job['out_dir'].parent for job in jobs})
-        print(f'Comparison queue: {problem_count} problems eligible; {seed_batch_size} seeds per batch; '
-              f'up to {workers_per_gpu} active batches per GPU and {cpu_workers} CPU batches',flush=True)
-        scheduling.run_comparison_jobs(jobs,workers_per_gpu,cpu_workers)
-        benchmarks.comparison_report([destination/'lqr',destination/'nlqr'],destination/'report')
+        run_prepared_comparison(destination, device, seed_batch_size, workers_per_gpu, cpu_workers)
+
+
+def run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_workers):
+    """Run missing batches through the shared queue, then rebuild reports."""
+    groups = [suite_jobs(root/group,device,seed_batch_size) for group in ('lqr','nlqr')]
+    # Alternating suites puts LQR and NLQR work into the shared queue together.
+    jobs = [job for pair in zip_longest(*groups) for job in pair if job is not None]
+    problem_count = len({job['out_dir'].parent for job in jobs})
+    print(f'Comparison queue: {problem_count} problems eligible; {seed_batch_size} seeds per batch; '
+          f'up to {workers_per_gpu} active batches per GPU and {cpu_workers} CPU batches',flush=True)
+    scheduling.run_comparison_jobs(jobs,workers_per_gpu,cpu_workers)
+    benchmarks.comparison_report([root/'lqr',root/'nlqr'],root/'report')
+
+
+def comparison(root, *, resume=False, device='auto', seed_batch_size=32,
+               workers_per_gpu=10, cpu_workers=4):
+    """Start or resume the fixed comparison in one directory."""
+    if min(seed_batch_size, workers_per_gpu, cpu_workers) < 1:
+        raise ValueError('Batch size and worker limits must be positive')
+    root = Path(root).resolve()
+    if resume:
+        if not root.is_dir() or not ((root/'comparison.json').is_file() or
+                                     (root/'lqr/problems.json').is_file()):
+            raise ValueError('Resume requires an existing comparison directory')
+    else:
+        root.mkdir(parents=True, exist_ok=False)
+    if not resume:
+        rollouts.atomic_write(root/'comparison.json', lambda stream: stream.write(
+            json.dumps(dict(schema=1, seeds=256, steps_per_seed=1_000_000)).encode()))
+    with (root/'.continuation.lock').open('w') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        controls = dict(seeds=256, steps=1_000_000, checkpoints=100, master_seed=0)
+        # Stage manifests so interruption during generation is recoverable.
+        for group in ('lqr', 'nlqr'):
+            target = root/group
+            if target.exists():
+                info = json.loads((target/'problems.json').read_text())
+                expected = dict(seeds=256, steps_per_seed=1_000_000, checkpoints=100, master_seed=0)
+                if any(info.get(k) != v for k, v in expected.items()):
+                    raise ValueError('Resume requires the fixed comparison controls')
+                if group == 'lqr' and info.get('profile') != 'matched-bounded-lqr':
+                    raise ValueError('Expected a matched bounded LQR comparison')
+                if group == 'nlqr' and info.get('training_profile') != 'matched':
+                    raise ValueError('Expected matched NLQR training settings')
+                continue
+            staging = root/f'.{group}-prepare'
+            if staging.exists():
+                shutil.rmtree(staging)
+            if group == 'lqr':
+                benchmarks.run_matched(staging, **controls, prepare_only=True,
+                    algorithms=['monte_carlo', 'ppo-lg', 'td3-lg', 'td-mpc2-lg',
+                                'ppo-nn', 'td3-nn', 'td-mpc2-nn'])
+            else:
+                benchmarks.run_suite(staging, **controls, prepare_only=True,
+                    algorithms=['monte_carlo', 'ppo-nn', 'td3-nn', 'td-mpc2-nn'],
+                    count=10, generator_seed=0, profile='moderate', gamma=.99,
+                    training_profile='matched', include_lqr_reference=False)
+            staging.rename(target)
+        run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_workers)

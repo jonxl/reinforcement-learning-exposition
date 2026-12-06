@@ -2,6 +2,9 @@ from concurrent.futures import Future
 from pathlib import Path
 from threading import Barrier
 import time
+import os
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -89,29 +92,62 @@ def test_abort_stops_active_workers(tmp_path):
         while not (tmp_path/'started').exists():
             assert time.monotonic() < deadline
             time.sleep(.01)
-        workers = list(queue.pools['cpu']._processes.values())
+        workers = [w.process for w in queue.pools['cpu'].workers]
         queue.abort()
         assert all(not worker.is_alive() for worker in workers)
         assert queue.stopped.is_set()
 
 
-class ManualPool:
-    """Controllable workers for testing dispatch order without CUDA hardware."""
-    def __init__(self, max_workers, **kwargs):
-        self.max_workers = max_workers
-        self.submitted = []
+class ManualWorker:
+    def __init__(self, pool):
+        self.pool = pool
+        self.state = 'ready'
+        self.compatibility = None
+        self.baseline = resources.MemoryNeed(0)
+        self.path = '/missing-test-heartbeat'
+        self.idle_since = time.monotonic()
 
-    def submit(self, function, *args):
+    def submit(self, function, args, compatibility=None):
+        self.state = 'running'
+        self.compatibility = compatibility
         future = Future()
-        self.submitted.append((args, future))
+        future.add_done_callback(lambda _: setattr(self, 'state', 'saving'))
+        self.pool.submitted.append((args, future))
         return future
+
+    def saved(self):
+        self.state = 'idle'
+        self.idle_since = time.monotonic()
+
+    def retire(self):
+        self.state = 'stopped'
+        return True
+
+
+class ManualPool:
+    """Controllable explicitly assigned workers, without CUDA hardware."""
+    def __init__(self, max_workers, *args, **kwargs):
+        self.max_workers = self._max_workers = max_workers
+        self.submitted = []
+        self.workers = []
+
+    def idle(self, compatibility=None):
+        return next((w for w in self.workers if w.state in ('ready', 'idle')), None)
+
+    def capacity(self):
+        return sum(w.state != 'stopped' for w in self.workers) < self.max_workers
+
+    def create(self):
+        worker = ManualWorker(self)
+        self.workers.append(worker)
+        return worker
 
     def shutdown(self, **kwargs):
         pass
 
 
 def test_queue_rotates_problems_and_separates_cpu_gpu(monkeypatch):
-    monkeypatch.setattr(scheduling, 'ProcessPoolExecutor', ManualPool)
+    monkeypatch.setattr(scheduling, 'WorkerPool', ManualPool)
     with SharedBatchQueue(workers_per_gpu=1,cpu_workers=1) as queue:
         a1 = queue._submit('cuda:0',str,('a1',),problem='A')
         a2 = queue._submit('cuda:0',str,('a2',),problem='A')
@@ -145,7 +181,7 @@ def test_every_problem_can_enqueue_even_with_one_gpu_slot(monkeypatch):
 
 
 def test_dispatch_respects_gpu_capacity(monkeypatch):
-    monkeypatch.setattr(scheduling,'ProcessPoolExecutor',ManualPool)
+    monkeypatch.setattr(scheduling,'WorkerPool',ManualPool)
     with SharedBatchQueue(workers_per_gpu=2) as queue:
         results = [queue._submit('cuda:0',str,(i,),problem=i) for i in range(10)]
         pool = queue.pools['cuda:0']
@@ -162,7 +198,7 @@ def test_device_discovery_is_shared_and_placement_uses_all_gpus(monkeypatch):
         calls.append(args)
         return ['cuda:0','cuda:1']
     monkeypatch.setattr(gpu,'select_devices',discover)
-    monkeypatch.setattr(scheduling,'ProcessPoolExecutor',ManualPool)
+    monkeypatch.setattr(scheduling,'WorkerPool',ManualPool)
     with SharedBatchQueue(workers_per_gpu=1) as queue:
         devices = queue.select_devices('gpu',supports_gpu=True,label='first')
         assert queue.select_devices('gpu',supports_gpu=True,label='second') == devices
@@ -174,7 +210,7 @@ def test_device_discovery_is_shared_and_placement_uses_all_gpus(monkeypatch):
 
 
 def test_memory_blocked_batch_retries_and_smaller_batch_can_run(monkeypatch):
-    monkeypatch.setattr(scheduling,'ProcessPoolExecutor',ManualPool)
+    monkeypatch.setattr(scheduling,'WorkerPool',ManualPool)
     available = [4*resources.GiB]
     monkeypatch.setattr(resources,'read_snapshot',lambda device: resources.Snapshot(
         available[0],16*resources.GiB))
@@ -185,7 +221,7 @@ def test_memory_blocked_batch_retries_and_smaller_batch_can_run(monkeypatch):
         small = queue._submit('cpu',str,('small',),problem='small',need=resources.MemoryNeed(resources.GiB))
         pool = queue.pools['cpu']
         assert len(pool.submitted) == 1
-        assert pool.submitted[0][0][1] == ('small',)  # measured_batch wrapper arguments
+        assert pool.submitted[0][0] == ('small',)
         pool.submitted[0][1].set_result('small')
         assert small.result() == 'small' and not large.done()
         available[0] = 10*resources.GiB
@@ -195,3 +231,97 @@ def test_memory_blocked_batch_retries_and_smaller_batch_can_run(monkeypatch):
             time.sleep(.02)
         pool.submitted[1][1].set_result('large')
         assert large.result() == 'large'
+
+
+def crash_worker():
+    os._exit(7)
+
+
+def worker_pid():
+    return os.getpid()
+
+
+def test_worker_failure_resolves_future_and_replacement_runs():
+    with SharedBatchQueue(cpu_workers=1) as queue:
+        crashed = queue._submit('cpu', crash_worker, ())
+        with pytest.raises(RuntimeError, match='exited'):
+            crashed.result(timeout=20)
+        assert queue._submit('cpu', worker_pid, ()).result(timeout=20) > 0
+
+
+def test_idle_retirement_and_recreation():
+    with SharedBatchQueue(cpu_workers=1, idle_timeout=.1) as queue:
+        first = queue._submit('cpu', worker_pid, ()).result(timeout=20)
+        worker = queue.pools['cpu'].workers[0]
+        deadline = time.monotonic()+10
+        while worker.state != 'stopped':
+            assert time.monotonic() < deadline
+            time.sleep(.05)
+        second = queue._submit('cpu', worker_pid, ()).result(timeout=20)
+        assert first != second
+
+
+def test_worker_is_not_reused_until_save_acknowledged():
+    with SharedBatchQueue(cpu_workers=1) as queue:
+        first = queue._submit('cpu', worker_pid, (), activity=('first', 1, 'cpu'))
+        pid = first.result(timeout=20)
+        second = queue._submit('cpu', worker_pid, ())
+        assert not second.done()
+        assert queue.pools['cpu'].workers[0].state == 'saving'
+        queue._saved(first)
+        assert second.result(timeout=20) == pid
+
+
+def test_memory_pressure_retires_only_idle_workers(monkeypatch):
+    monkeypatch.setattr(scheduling, 'WorkerPool', ManualPool)
+    available = [10*resources.GiB]
+    monkeypatch.setattr(resources, 'read_snapshot', lambda device: resources.Snapshot(available[0],16*resources.GiB))
+    monkeypatch.setattr(resources, 'process_tree_memory', lambda pid: resources.GiB)
+    with SharedBatchQueue(cpu_workers=2, resources=resources.ResourceController(), retirement_cooldown=0) as queue:
+        first = queue._submit('cpu', str, ('first',), need=resources.MemoryNeed(resources.GiB))
+        pool = queue.pools['cpu']
+        pool.workers[0].process = type('Process', (), {'pid': 123})()
+        pool.submitted[0][1].set_result('first')
+        assert first.result() == 'first'
+        available[0] = 2*resources.GiB
+        pending = queue._submit('cpu', str, ('second',), need=resources.MemoryNeed(resources.GiB))
+        assert pool.workers[0].state == 'stopped'
+        assert not pending.done()
+        available[0] = 10*resources.GiB
+        queue._changed()
+        pool.submitted[1][1].set_result('second')
+        assert pending.result() == 'second'
+
+
+def child_process(folder):
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+    Path(folder, 'child').write_text(str(child.pid))
+    return child.pid
+
+
+def test_retiring_worker_stops_descendants(tmp_path):
+    with SharedBatchQueue(cpu_workers=1, idle_timeout=.1) as queue:
+        pid = queue._submit('cpu', child_process, (str(tmp_path),)).result(timeout=20)
+        worker = queue.pools['cpu'].workers[0]
+        deadline = time.monotonic()+10
+        while worker.state != 'stopped':
+            assert time.monotonic() < deadline
+            time.sleep(.05)
+        while Path(f'/proc/{pid}/status').exists():
+            if 'State:\tZ' in Path(f'/proc/{pid}/status').read_text():
+                break  # dead, awaiting the host's orphan reaper
+            assert time.monotonic() < deadline
+            time.sleep(.05)
+
+
+def test_save_failure_aborts_without_claiming_completed_seeds(tmp_path, monkeypatch):
+    def broken_save(*args, **kwargs):
+        raise OSError('simulated disk failure')
+    monkeypatch.setattr(rollouts, 'save_batch', broken_save)
+    job = dict(algo_name='monte_carlo', problem_name='lqr', n_seeds=1, workers=1,
+               seed_batch_size=1, gamma=.5, overrides=dict(total_steps=4,horizon=2,
+               n_checkpoints=1,eval_horizon=16),out_dir=tmp_path/'problem'/'monte_carlo',resume=True)
+    with pytest.raises(OSError, match='simulated disk'):
+        run_comparison_jobs([job], cpu_workers=1)
+    assert not (job['out_dir']/'meta.json').exists()
+    assert not list(job['out_dir'].glob('batches/*/meta.json'))

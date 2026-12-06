@@ -73,8 +73,8 @@ class PPONN(PPO):
     devices = ('cpu', 'cuda')
     label, color_slot = 'PPO-NN', 1
     role = 'PPO neural variant: Gaussian neural actor and neural critic.'
-    presets = {key: dict(value, minibatch_size=128 if key == 'suite' else 500)
-               for key, value in PPO.presets.items()}
+    # Neural runs retain the MuJoCo paper settings in both benchmark profiles.
+    presets = {'suite': {}, 'matched': {}}
 
 
 class PPOLG(PPO):

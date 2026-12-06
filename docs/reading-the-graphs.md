@@ -1,6 +1,6 @@
 # Reading the graphs
 
-[README](../README.md) · [Running experiments](usage.md) · [Creating reports](reports.md)
+[README](../README.md) · [Algorithm settings](algos.md) · [Running experiments](usage.md) · [Creating reports](reports.md)
 
 ## What is being measured?
 
@@ -16,10 +16,15 @@ cost, and 0.5 means twice the optimal cost. Infinite-cost or failed evaluations
 receive gap one. Check failure and stability diagnostics as well as the mean.
 
 PPO evaluation uses the deterministic mean controller, while training samples
-Gaussian actions. Monte Carlo evaluation uses its greedy table policy. Structured
-TD-MPC2 retains planner randomness and uses fixed evaluation streams; those streams
+Gaussian actions. TD3 evaluates its deterministic actor. Monte Carlo evaluation
+uses its greedy table policy. Both TD-MPC2 variants evaluate the sampling planner
+with fixed evaluation streams; those streams
 are not additional independent training seeds. Evaluation details are saved with
-the run and may differ between problem families.
+the run and may differ between problem families. Actor/critic counts, hidden
+widths and training schedules are listed in [algorithm settings](algos.md); use
+the saved configuration to identify the settings behind an existing curve.
+The interaction axis excludes optimizer-only updates, planning work and evaluation,
+so equal interaction budgets need not imply equal computation or wall time.
 
 ## One run, then many runs
 

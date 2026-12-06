@@ -15,7 +15,7 @@ from utils.rollouts import merge_batches
 
 
 def td_config(device='cpu'):
-    return td_mpc2.NNConfig(device=device, hidden_size=8, latent_dim=4, num_critics=2, num_bins=21,
+    return td_mpc2.NNConfig(device=device, hidden_size=8, latent_dim=4, encoder_dim=8, simnorm_dim=4, pretrain=False, num_critics=2, num_bins=21,
         total_steps=8, horizon=2, warmup=4, update_every=2, episode_length=8, batch_size=2,
         candidates=4, elites=2, prior_candidates=1, iterations=1,
         n_checkpoints=1, eval_horizon=64, eval_streams=1)

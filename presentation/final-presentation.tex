@@ -1,0 +1,279 @@
+\documentclass{beamer}
+\usetheme{default}
+\setbeamertemplate{navigation symbols}{}
+\usepackage{amsmath}
+\usepackage{tikz}
+\usetikzlibrary{positioning}
+
+% A slide still to be written: shows what belongs there.
+\newcommand{\placeholder}[1]{\begin{block}{To write}#1\end{block}}
+
+\title{Can We Measure Reinforcement Learning with Machine Precision?}
+\subtitle{Draft}
+\date{}
+
+\begin{document}
+
+\begin{frame}
+  \titlepage
+\end{frame}
+
+\begin{frame}{Agenda}
+  \tableofcontents
+\end{frame}
+
+% ===========================================================================
+\section{Background}
+
+\subsection{What even is RL?}
+
+\begin{frame}{What Even Is Reinforcement Learning?}
+  \centering
+  \begin{tikzpicture}[box/.style={draw, rounded corners, minimum width=2.6cm, minimum height=1cm}]
+    \node[box] (agent) {Agent $\pi$};
+    \node[box, right=3.2cm of agent] (env) {Environment};
+    \draw[->, thick] (agent.north) to[bend left=35] node[above] {action $u_t$} (env.north);
+    \draw[->, thick] (env.south) to[bend left=35] node[below] {state $x_{t+1}$, reward $r_{t+1}$} (agent.south);
+  \end{tikzpicture}
+  \vspace{0.5em}
+  \begin{itemize}
+    \item The agent picks actions; the environment answers with a new state and a reward
+    \item Goal: a policy $\pi$ that maximizes the discounted return
+          $\sum_t \gamma^t r_t$
+    \item The agent does \emph{not} know the dynamics or the reward function:
+          it learns from trial and error
+  \end{itemize}
+\end{frame}
+
+\subsection{Hamilton--Jacobi--Bellman}
+
+\begin{frame}{Hamilton--Jacobi--Bellman: What Optimal Means}
+  Write the reward as a cost, $r_t = -c(x_t, u_t)$. The optimal cost-to-go $V$ pays the
+  cost now plus the discounted cost from the next state (Bellman, discrete time):
+  \[
+    V(x) = \min_u \Bigl[\, c(x, u) + \gamma\, V\bigl(f(x, u)\bigr) \Bigr]
+  \]
+  Its continuous-time form is the Hamilton--Jacobi--Bellman equation:
+  \[
+    \rho\, V(x) = \min_u \Bigl[\, c(x, u) + \nabla V(x)^\top f(x, u) \Bigr]
+  \]
+  \begin{itemize}
+    \item Solve for $V$, and the optimal policy is the minimizing $u$
+    \item The optimal cost from $x_0$ is $J^\star = V(x_0)$
+  \end{itemize}
+\end{frame}
+
+\subsection{The curse of dimensionality}
+
+\begin{frame}{The Curse of Dimensionality}
+  \begin{itemize}
+    \item Solving Bellman numerically: put $V$ on a grid of the state space
+    \item $N$ points per dimension, $n$ dimensions $\Rightarrow$ $N^n$ grid points
+    \item $N = 100$, $n = 10$: $10^{20}$ values to store and update
+  \end{itemize}
+  \vspace{0.5em}
+  So in general:
+  \begin{itemize}
+    \item RL \emph{approximates} the policy or value from samples instead
+    \item The true optimum $J^\star$ is unknown
+    \item Algorithms are compared with each other, never with the optimum
+  \end{itemize}
+\end{frame}
+
+% ===========================================================================
+\section{The Motivating Question}
+
+\begin{frame}
+  \centering
+  \Large Can we measure the performance of reinforcement learning algorithms
+  with machine precision?
+\end{frame}
+
+\begin{frame}{Idea: Problems Whose Optimum Is Known Exactly}
+  \begin{itemize}
+    \item Choose problems where the Bellman equation \emph{can} be solved in closed form
+    \item Then every trained policy $\pi$ has an exact optimality gap:
+  \end{itemize}
+  \[
+    g(\pi) = 1 - \frac{J^\star}{J(\pi)} \in [0, 1), \qquad g = 0 \iff \pi \text{ is optimal}
+  \]
+  \begin{itemize}
+    \item $J^\star$ is used only to score the agent: never in training
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Measuring the Gap}
+  \placeholder{Independent seeds, checkpoints during training, confidence bands on the gap.}
+\end{frame}
+
+% ===========================================================================
+\section{Linear Problems}
+
+\begin{frame}{Linear-Quadratic Regulation (LQR)}
+  Linear dynamics, quadratic cost:
+  \[
+    x_{t+1} = A x_t + B u_t, \qquad
+    c(x_t, u_t) = \underbrace{x_t^\top Q x_t}_{\text{distance from } 0}
+                + \underbrace{u_t^\top R u_t}_{\text{control effort}}
+  \]
+  \begin{itemize}
+    \item Drive the state to $0$ without spending too much control
+    \item Scalar case: $x_{t+1} = a x_t + b u_t$, cost $q x_t^2 + r u_t^2$
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Bellman Solved Exactly: the Riccati Equation}
+  Guess a quadratic cost-to-go $V(x) = x^\top P x$ and minimize over $u$:
+  \[
+    u^\star = -K^\star x, \qquad
+    K^\star = \gamma \bigl(R + \gamma B^\top P B\bigr)^{-1} B^\top P A
+  \]
+  The guess is consistent when $P$ solves the discounted Riccati equation
+  \[
+    P = Q + \gamma A^\top P A
+        - \gamma^2 A^\top P B \bigl(R + \gamma B^\top P B\bigr)^{-1} B^\top P A
+  \]
+  \begin{itemize}
+    \item Optimal cost: $J^\star = x_0^\top P x_0$, exact to machine precision
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Example: Scalar LQR}
+  With $a = b = q = r = x_0 = 1$ the Riccati equation is one quadratic in $p$:
+  \[
+    \gamma p^2 + (1 - 2\gamma)\, p - 1 = 0
+  \]
+  For $\gamma = 0.99$:
+  \[
+    K^\star = 0.615251, \qquad J^\star = p = 1.615251
+  \]
+  \begin{itemize}
+    \item Every trained agent is scored against these numbers
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Why Linear-Gaussian Agents?}
+  \begin{itemize}
+    \item The optimal controller $u = -K^\star x$ is linear
+    \item Give the agent a linear policy, so the optimum is \emph{inside} its policy class
+    \item Then the gap can reach $0$: any gap left is learning error,
+          not a limit of the representation
+    \item Compare: tabular Monte Carlo as a baseline with no structure at all
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Baseline: Monte Carlo Control}
+  On-policy first-visit Monte Carlo with an $\varepsilon$-greedy policy
+  \begin{itemize}
+    \item Lookup table $Q(s, a)$ over binned states and a fixed action grid
+    \item No bootstrapping, no function approximation: the crude baseline
+    \item Each first visit averages its return into $Q$:
+  \end{itemize}
+  \[
+    Q(s, a) \leftarrow Q(s, a) + \frac{1}{n(s,a)} \bigl( G_t - Q(s, a) \bigr)
+  \]
+\end{frame}
+
+\begin{frame}{PPO-LG: Proximal Policy Optimization, Linear-Gaussian}
+  \begin{itemize}
+    \item Linear-Gaussian actor $u \sim \mathcal{N}(-K x, \sigma^2)$, quadratic-feature critic
+    \item Advantages from GAE, minibatch epochs on the clipped objective:
+  \end{itemize}
+  \begin{gather*}
+    L(\theta) = \mathbb{E}_t\Bigl[\min\bigl(\rho_t(\theta) A_t,\;
+      \operatorname{clip}(\rho_t(\theta), 1-\epsilon, 1+\epsilon) A_t\bigr)\Bigr] \\
+    \rho_t(\theta) = \frac{\pi_\theta(u_t \mid x_t)}{\pi_{\theta_\text{old}}(u_t \mid x_t)}
+  \end{gather*}
+  \begin{itemize}
+    \item Closed-form gradients in NumPy; the learned $K$ can reach $K^\star$
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{TD3-LG: Twin Delayed DDPG, Linear}
+  \begin{itemize}
+    \item Deterministic linear actor $\mu_K(x) = \operatorname{clip}(-K x, -b, b)$
+    \item Twin quadratic critics $Q_i(x, u) = z^\top W_i z + c_i$, $\; z = (x, u)$
+    \item TD3's three changes to DDPG: clipped double Q, delayed policy updates,
+          target policy smoothing
+  \end{itemize}
+  \[
+    y = r + \gamma \min_{i=1,2} Q'_i\bigl(x', \mu_{K'}(x') + \text{clipped noise}\bigr)
+  \]
+\end{frame}
+
+\begin{frame}{TD-MPC2-LG: Model-Based Planning, Linear/Quadratic}
+  \begin{itemize}
+    \item Structured adaptation of TD-MPC2: learns linear dynamics and quadratic models
+    \item Acts by planning with the learned model
+    \item Supports bounded scalar LQR only
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Results on Linear Problems}
+  \placeholder{Learning curves and final gaps on bounded scalar LQR, all agents.}
+\end{frame}
+
+% ===========================================================================
+\section{Nonlinear Problems}
+
+\begin{frame}{Next Step: a Nonlinear Problem with a Known Optimum}
+  Bend an LQR problem so that its Riccati $P$ is still the exact cost-to-go:
+  \begin{gather*}
+    x^+_n = s(x)\, (A x)_n + \beta(x)\, u, \qquad
+    \beta(x) = b\, \frac{2 + \cos(k x_1)}{3} \\
+    s(x) = \sqrt{\frac{r + \gamma p\, \beta(x)^2}{r + \gamma p\, b^2}}
+  \end{gather*}
+  \begin{itemize}
+    \item The input gain now depends on the state; $k$ sets how nonlinear
+    \item Same optimal cost: $J^\star = x_0^\top P x_0$, for every $k$
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Why Neural Agents?}
+  \[
+    u^\star(x) = -\frac{\gamma p\, \beta(x)\, s(x)}{r + \gamma p\, \beta(x)^2}\, (A x)_n
+  \]
+  \begin{itemize}
+    \item The optimal policy is now nonlinear: for $k > 0$, no linear gain is optimal
+    \item A linear-Gaussian agent can no longer reach $g = 0$
+    \item Neural networks can represent nonlinear policies
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{PPO-NN: Proximal Policy Optimization, Neural}
+  \begin{itemize}
+    \item Same PPO training loop as PPO-LG
+    \item Gaussian actor and critic, both tanh MLPs (PyTorch, CPU or GPU)
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{TD3-NN: Twin Delayed DDPG, Neural}
+  \begin{itemize}
+    \item Deterministic 400--300 ReLU actor with bounded tanh output
+    \item Twin neural critics
+    \item Replay buffer, delayed updates and target smoothing, as in TD3-LG
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{TD-MPC2-NN: Model-Based Planning, Neural}
+  \begin{itemize}
+    \item Learns a neural encoder, latent dynamics and a cost model
+    \item Gaussian actor prior and a distributional critic ensemble
+    \item Acts by planning: sampling-based (MPPI/CEM) search in the learned latent model
+    \item Runs on every registered problem
+  \end{itemize}
+\end{frame}
+
+\begin{frame}{Results on Nonlinear Problems}
+  \placeholder{Per-problem results on the generated nonlinear suite.}
+\end{frame}
+
+% ===========================================================================
+\section{Conclusion}
+
+\begin{frame}{Back to the Question}
+  \placeholder{Can we measure RL with machine precision? What the exact gaps showed;
+  limitations; next steps.}
+\end{frame}
+
+\end{document}

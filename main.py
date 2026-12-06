@@ -11,6 +11,8 @@
     uv run main.py crude --algos monte_carlo ppo --problem nlqr --problem-set k=2
     uv run main.py report results/<run_a> results/<run_b> --out results/report_x
 
+    uv run --extra slides main.py presentation presentation/final-presentation.tex   Beamer PDF + PowerPoint (one image per slide)
+
 Problems (environments) are registered in ``utils.envs.PROBLEMS``; ``--problem-set KEY=VALUE`` sets
 their parameters, e.g. the nonlinearity k of ``nlqr``. Algorithms are registered in ``algos.families.VARIANTS``.
 """
@@ -21,13 +23,15 @@ from datetime import datetime
 from pathlib import Path
 import argparse
 import json
+import shutil
+import subprocess
 
 import numpy as np
 
 from algos.families import canonical_algorithms
 from utils import envs, learning_curves, graphs, rollouts, gpu
 from utils.benchmarks import comparison_report, import_published, run_matched, run_suite, suite_report
-from utils.continuation import continue_comparison
+from utils.continuation import continue_comparison, comparison, show_saved_progress
 
 
 def cmd_baseline(args: argparse.Namespace) -> None:
@@ -116,6 +120,11 @@ def cmd_run(args: argparse.Namespace) -> None:
 
 
 def cmd_report(args: argparse.Namespace) -> None:
+    if len(args.runs) == 1:
+        root = Path(args.runs[0])
+        if (root/'lqr/problems.json').is_file() and (root/'nlqr/problems.json').is_file():
+            comparison_report([root/'lqr', root/'nlqr'], args.out or root/'report')
+            return
     if args.grouped:
         if not all((Path(root)/'problems.json').exists() for root in args.runs):
             raise ValueError('--grouped requires saved suite directories')
@@ -196,9 +205,65 @@ def cmd_continue_comparison(args):
                         workers_per_gpu=args.workers_per_gpu, cpu_workers=args.cpu_workers)
 
 
+def cmd_comparison(args):
+    comparison(args.root, resume=args.command == 'resume', device=args.device,
+               seed_batch_size=args.seed_batch_size, workers_per_gpu=args.workers_per_gpu,
+               cpu_workers=args.cpu_workers)
+
+
+def cmd_inspect(args):
+    show_saved_progress(args.root)
+
+
+def cmd_presentation(args):
+    """Beamer is the source; the PDF and the PowerPoint are regenerated from it."""
+    try:
+        from pptx import Presentation
+        from pptx.util import Inches
+        from PIL import Image
+    except ImportError:
+        raise SystemExit("python-pptx is missing: uv run --extra slides main.py presentation ...")
+    src = Path(args.tex).resolve()
+    out = Path(args.out or Path("output") / src.stem).resolve()
+    build, pdf = out / ".build", out / f"{src.stem}.pdf"
+    # Absolute directories, because .latexmkrc's $do_cd would otherwise build beside the source.
+    subprocess.run(["latexmk", "-pdf", "-interaction=nonstopmode", "-halt-on-error",
+                    f"-auxdir={build}", f"-outdir={out}", src.name], cwd=src.parent, check=True)
+
+    pages = build / "pages"
+    shutil.rmtree(pages, ignore_errors=True)
+    pages.mkdir(parents=True)
+    subprocess.run(["pdftoppm", "-png", "-r", str(args.dpi), str(pdf), str(pages / "slide")], check=True)
+    images = sorted(pages.glob("slide-*.png"))
+    deck = Presentation()
+    with Image.open(images[0]) as first:
+        width, height = first.size
+    deck.slide_width = Inches(10)
+    deck.slide_height = int(deck.slide_width * height / width)
+    for image in images:
+        slide = deck.slides.add_slide(deck.slide_layouts[6])  # blank layout
+        slide.shapes.add_picture(str(image), 0, 0, deck.slide_width, deck.slide_height)
+    deck.save(out / f"{src.stem}.pptx")
+
+    print(f"Beamer PDF: {pdf}\nPowerPoint: {out / f'{src.stem}.pptx'}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+
+    for command, help_text in (
+        ('compare-all', 'start the fixed LQR + ten NLQR comparison'),
+        ('resume', 'resume saved comparison batches in the same directory'),
+    ):
+        p = sub.add_parser(command, help=help_text)
+        p.add_argument('root', help='comparison output directory')
+        add_device_args(p, seed_batch_help='independent seeds per problem/algorithm batch (default: 32)')
+        p.add_argument('--cpu-workers', type=int, default=4)
+        p.set_defaults(func=cmd_comparison, workers_per_gpu=10, seed_batch_size=32)
+    p = sub.add_parser('inspect', help='show saved comparison progress without training')
+    p.add_argument('root')
+    p.set_defaults(func=cmd_inspect)
 
     p = sub.add_parser('continue-comparison', help='reuse completed comparison runs and seed batches')
     p.add_argument('source')
@@ -288,6 +353,12 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--out", default=None, help="new output directory (refuses overwrite)")
     add_device_args(p)
     p.set_defaults(func=cmd_suite)
+
+    p = sub.add_parser("presentation", help="build a Beamer deck into a PDF and a PowerPoint of its slides")
+    p.add_argument("tex", nargs="?", default="presentation/final-presentation.tex")
+    p.add_argument("--out", default=None, help="output directory (default: output/<deck name>)")
+    p.add_argument("--dpi", type=int, default=200, help="resolution of the exact PPTX slide images")
+    p.set_defaults(func=cmd_presentation)
     return parser
 
 

@@ -433,7 +433,9 @@ def run(
         if batch_queue.resources is not None:
             meta['execution']['memory_admission'] = dict(
                 ram_headroom_gib=2, gpu_headroom_gib=1, minimum_headroom_fraction=.1,
-                estimates='Full replay capacity plus network/runtime slack; reserve unallocated worker growth.')
+                estimates='Full replay capacity plus runtime slack; descendant PSS and fresh allocator observations reserve remaining growth.',
+                worker_reuse='Credit measured startup baseline only; retire idle workers under pressure',
+                compiler_threads=batch_queue.compile_threads, idle_timeout_seconds=batch_queue.idle_timeout)
     if resume:
         meta['continuation_batches'] = batch_records
         meta['torch_adam_backend'] = sorted(set(arrays['seed_adam_backend'].tolist()))

@@ -12,6 +12,7 @@ from types import FunctionType
 
 import numpy as np
 import torch
+from torch._inductor import config as compiler_config
 
 
 class NumpyAdam:
@@ -106,3 +107,10 @@ def _compiled_adam_update(signature):
     # actors/critics does not exhaust one function's recompilation limit.
     function = FunctionType(_adam_tensors.__code__.replace(), _adam_tensors.__globals__)
     return torch.compile(function, fullgraph=True, dynamic=False)
+
+
+def configure_worker_compilation(threads=1):
+    """Bound compilation parallelism inside an already isolated training worker."""
+    if threads < 1:
+        raise ValueError('Compiler threads must be positive')
+    compiler_config.compile_threads = threads

@@ -112,7 +112,7 @@ def test_cuda_multiworker_matches_singleworker(tmp_path, algorithm):
     overrides = dict(total_steps=16, horizon=8, n_envs=2, epochs=1,
                      minibatch_size=4, n_checkpoints=1, eval_horizon=64)
     if algorithm == 'td-mpc2-nn':
-        overrides = dict(hidden_size=8, latent_dim=4, num_critics=2, num_bins=21,
+        overrides = dict(hidden_size=8, latent_dim=4, encoder_dim=8, simnorm_dim=4, pretrain=False, num_critics=2, num_bins=21,
             total_steps=8, horizon=2, warmup=4, update_every=2, episode_length=8, batch_size=2,
             candidates=4, elites=2, prior_candidates=1, iterations=1,
             n_checkpoints=1, eval_horizon=64, eval_streams=1)
@@ -134,7 +134,7 @@ def test_cuda_neural_backends():
     cpu=ppo.train_nn(problem,np.array([3,7]),cfg)
     gpu=ppo.train_nn(problem,np.array([3,7]),replace(cfg,device='cuda:0'))
     np.testing.assert_allclose(cpu['gaps'],gpu['gaps'],rtol=1e-7,atol=1e-8)
-    cfg=td_mpc2.NNConfig(device='cuda:0',hidden_size=8,latent_dim=4,num_critics=2,num_bins=21,
+    cfg=td_mpc2.NNConfig(device='cuda:0',hidden_size=8,latent_dim=4, encoder_dim=8, simnorm_dim=4, pretrain=False,num_critics=2,num_bins=21,
         total_steps=8,horizon=2,warmup=4,update_every=2,episode_length=8,batch_size=2,
         candidates=4,elites=2,prior_candidates=1,iterations=1,n_checkpoints=1,eval_horizon=64,eval_streams=1)
     result=td_mpc2.train_nn(problem,[3],cfg)

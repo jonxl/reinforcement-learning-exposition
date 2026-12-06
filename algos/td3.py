@@ -404,7 +404,8 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
 #
 # Neural TD3 variant, the TD3 counterpart of ``algos.ppo`` and ``algos.td_mpc2``. Everything except
 # the function approximators is ``algos.td3``: the same replay buffer, warm-up, episodes, noise,
-# update schedule, random streams and defaults. Only the actor and the critics change:
+# update schedule and random streams. Neural defaults follow the original paper;
+# the structured variant retains its separate matched-LQ defaults. The representations are:
 #
 # The networks are the paper's (Fujimoto et al. 2018, Section 6.1 and Appendix C, "Our Actor/Critic
 # Architecture"): two hidden layers of 400 and 300 units with ReLU, for actor and critics alike.
@@ -439,13 +440,14 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
 # scored gap 1 from then on.
 #
 # The matched configuration's warm-up makes ``td3-lg``'s linear TD unstable (``td3.KNOWN_ISSUE``).
-# Whether the neural critics are affected the same way is untested; the defaults are kept matched.
+# The structured-critic instability above is not a claim about the neural variant.
 
 DTYPE = networks.DTYPE
 
 
 @dataclass
 class NNConfig:
+    implementation_version: str = "paper-v1"
     device: str = "cpu"
     precision: str = "float64"  # Preserve existing experiments; float32/auto are explicit choices.
     """[paper] = Fujimoto et al. (2018); [ppo-nn] = as ``algos.ppo`` where the paper is silent;
@@ -454,10 +456,10 @@ class NNConfig:
     hidden_sizes: tuple[int, ...] = (400, 300)  # [paper] two ReLU hidden layers, actor and critics
     actor_out_gain: float = 0.01  # [ppo-nn] small output layer: the untrained policy acts close to zero
     critic_out_gain: float = 1.0  # [ppo-nn] the value network's output gain
-    batch_size: int = 64  # [shared] as td3-lg
-    lr: float = 3e-4  # [shared] Adam step, actor and critics
-    tau: float = 0.01  # [shared] Polyak rate
-    warmup: int = 2500  # [shared] uniform random actions before learning
+    batch_size: int = 100  # [paper] Section 6.1
+    lr: float = 1e-3  # [paper] Adam step, actor and critics
+    tau: float = 0.005  # [paper] Polyak rate
+    warmup: int = 10000  # [paper] fixed-length tasks; paper uses 1000 for other tasks
     episode_length: int = 500  # [shared] a time limit, bootstrapped
     exploration_noise: float = 0.1  # [paper] std of the Gaussian action noise, times b
     policy_noise: float = 0.2  # [paper] std of the target smoothing noise, times b

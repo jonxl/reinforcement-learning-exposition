@@ -274,7 +274,12 @@ def _train(problem, seeds, cfg, component, *, action_bound=None, evaluator=None,
     model = component(problem, rngs, cfg)
     alive = np.ones(M, dtype=bool)
 
-    n_iters = max(1, cfg.total_steps // N)
+    neural = component is NeuralActorCritic
+    full_N = N
+    if neural and cfg.total_steps % E:
+        raise ValueError('Neural PPO total_steps must be divisible by n_envs')
+    n_iters = max(1, (cfg.total_steps + N - 1)//N if neural else cfg.total_steps//N)
+    step_at = lambda it: min(it*full_N, cfg.total_steps) if neural else it*full_N
     checkpoint_iters = np.unique(np.linspace(0, n_iters, cfg.n_checkpoints + 1).astype(int))
     rewards = RewardWindow(M)
     out = {k: [] for k in ('steps', 'gaps', 'gains', 'sigma', 'unstable', 'diverged')}
@@ -283,25 +288,28 @@ def _train(problem, seeds, cfg, component, *, action_bound=None, evaluator=None,
     if model.final_state_metric:
         out['final_abs_state'] = []
 
-    @telemetry.checkpoint(lambda it: it*N)
+    @telemetry.checkpoint(lambda it: step_at(it))
     def score(it):
-        progress.update(seeds, it * N, n_iters * N, f'iteration {it}/{n_iters}', 'evaluating')
+        progress.update(seeds, step_at(it), step_at(n_iters), f'iteration {it}/{n_iters}', 'evaluating')
         if not historical:
             reward, count = rewards.flush()
             out['training_stage_reward'].append(reward)
             out['training_reward_count'].append(count)
-        metrics = model.score(problem, alive, it * N, evaluator=evaluator, historical=historical,
+        metrics = model.score(problem, alive, step_at(it), evaluator=evaluator, historical=historical,
                               action_bound=action_bound)
-        out['steps'].append(it * N)
+        out['steps'].append(step_at(it))
         out['sigma'].append(model.sigma().copy())
         out['diverged'].append(~alive)
         for key, value in metrics.items():
             out[key].append(value)
 
-    progress.update(seeds, 0, n_iters * N, f'iteration 0/{n_iters}', 'initial evaluation')
+    progress.update(seeds, 0, step_at(n_iters), f'iteration 0/{n_iters}', 'initial evaluation')
     score(0)
     for it in range(1, n_iters + 1):
-        progress.update(seeds, (it - 1) * N, n_iters * N, f'iteration {it - 1}/{n_iters}')
+        if neural:
+            T = min(cfg.horizon, (cfg.total_steps-(it-1)*full_N)//E)
+            N = T*E
+        progress.update(seeds, step_at(it-1), step_at(n_iters), f'iteration {it - 1}/{n_iters}')
         telemetry.interactions(N,alive)
         # 1. rollout with the current policy (theta_old); each seed's noise from its own stream
         noise = np.stack([g.standard_normal((T, E, m)) for g in rngs], axis=1)  # (T, M, E, m)
@@ -320,7 +328,7 @@ def _train(problem, seeds, cfg, component, *, action_bound=None, evaluator=None,
         logp_old = (-0.5 * noise**2 - model.log_sigma()[None, :, None, :] - 0.5 * LOG_2PI).sum(axis=-1)
 
         bad = ~np.isfinite(X).all(axis=(0, 2, 3)) | (np.abs(X).max(axis=(0, 2, 3)) > envs.BLOWUP)
-        telemetry.failure(it*N,bad,'nonfinite_or_blowup_rollout')
+        telemetry.failure(step_at(it),bad,'nonfinite_or_blowup_rollout')
         alive &= ~bad
         rewards.add(Rw, failed=~alive)
         if not alive.any():
@@ -338,13 +346,13 @@ def _train(problem, seeds, cfg, component, *, action_bound=None, evaluator=None,
                               "adv": flat(adv), "ret": flat(ret)})
         for _ in range(cfg.epochs):
             perm = np.stack([g.permutation(N) for g in rngs])
-            for k in range(N // b):
+            for k in range((N+b-1)//b if neural else N//b):
                 model.update(data, perm[:, k * b:(k + 1) * b], alive)
 
         if it in checkpoint_iters:
             score(it)
 
-    progress.update(seeds, n_iters * N, n_iters * N, f'iteration {n_iters}/{n_iters}')
+    progress.update(seeds, step_at(n_iters), step_at(n_iters), f'iteration {n_iters}/{n_iters}')
     progress.finish(seeds)
     result = {k: np.stack(v, axis=1) if k != "steps" else np.asarray(v) for k, v in out.items()}
     if not historical:
@@ -394,6 +402,7 @@ class NNConfig(PPOConfig):
     of Table 3 is the problem's, not set here.
     """
 
+    implementation_version: str = "paper-v1"
     device: str = "cpu"
     precision: str = "auto"  # [ours] network dtype: auto = float32 on CUDA, float64 on CPU
     hidden_size: int = 64  # [paper] "two hidden layers of 64 units, and tanh nonlinearities"

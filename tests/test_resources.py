@@ -1,4 +1,5 @@
 from dataclasses import replace
+import time
 
 from algos.td3 import NNConfig
 from utils import resources
@@ -39,11 +40,35 @@ def test_controller_reserves_only_remaining_growth(monkeypatch,tmp_path):
         path = controller.reserve('one',MemoryNeed(4*GiB,3*GiB),'cuda:0')
         initial = controller.check(MemoryNeed(GiB,GiB),'cuda:0')
         assert initial.ram_budget == 2*GiB
-        monkeypatch.setattr(resources,'worker_record',lambda path: dict(pid=7,gpu_reserved=2*GiB))
-        monkeypatch.setattr(resources,'resident_bytes',lambda pid: 3*GiB)
+        monkeypatch.setattr(resources,'worker_record',lambda path: dict(pid=7,gpu_reserved=2*GiB,time=time.monotonic()))
+        monkeypatch.setattr(resources,'process_tree_memory',lambda pid: 3*GiB)
         observed = controller.check(MemoryNeed(GiB,GiB),'cuda:0')
         assert observed.ram_budget == 5*GiB
         controller.release('one')
         assert controller.check(MemoryNeed(GiB),'cpu').ram_budget == 6*GiB
+    finally:
+        controller.close()
+
+
+def test_reuse_credits_only_measured_startup_baseline(monkeypatch):
+    monkeypatch.setattr(resources, 'read_snapshot', lambda device: Snapshot(4*GiB, 16*GiB))
+    need = resources.BatchMemory(MemoryNeed(GiB), MemoryNeed(GiB), MemoryNeed(GiB), MemoryNeed(0))
+    with_controller = resources.ResourceController()
+    try:
+        assert not with_controller.check(need, 'cpu').allowed
+        assert with_controller.check(need, 'cpu', MemoryNeed(10*GiB)).allowed
+        assert need.additional(MemoryNeed(10*GiB)).ram == 2*GiB
+    finally:
+        with_controller.close()
+
+
+def test_stale_heartbeat_does_not_release_growth_reservation(monkeypatch):
+    monkeypatch.setattr(resources, 'read_snapshot', lambda device: Snapshot(8*GiB, 16*GiB))
+    monkeypatch.setattr(resources, 'worker_record', lambda path: dict(pid=1, time=time.monotonic()-60))
+    monkeypatch.setattr(resources, 'process_tree_memory', lambda pid: 20*GiB)
+    controller = resources.ResourceController()
+    try:
+        controller.reserve('job', MemoryNeed(4*GiB), 'cpu')
+        assert controller.check(MemoryNeed(GiB), 'cpu').ram_budget == 2*GiB
     finally:
         controller.close()
