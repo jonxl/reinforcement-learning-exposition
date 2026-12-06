@@ -133,12 +133,17 @@ def test_target_networks_follow_polyak_averaging(monkeypatch):
     """Each update's target critics are tau * online + (1 - tau) * previous target, set after the critic step."""
     seen = []
     original = td3.critic_forward
+    original_first = td3.first_critic_forward
 
     def spy(critics, x, u):
         seen.append([p.detach().clone() for p in critics])
         return original(critics, x, u)
 
     monkeypatch.setattr(td3, 'critic_forward', spy)
+    def spy_first(critics,x,u):
+        seen.append([p.detach().clone() for p in critics])
+        return original_first(critics,x,u)
+    monkeypatch.setattr(td3,'first_critic_forward',spy_first)
     tau = 0.3
     cfg = td3.NNConfig(hidden_sizes=(4, 4), tau=tau, policy_delay=1, **{**SMALL, 'total_steps': 45, 'n_checkpoints': 1})
     td3.train_nn(envs.make_problem('lqr_bounded'), np.array([3]), cfg)

@@ -448,6 +448,7 @@ DTYPE = networks.DTYPE
 @dataclass
 class NNConfig:
     device: str = "cpu"
+    precision: str = "float64"  # Preserve existing experiments; float32/auto are explicit choices.
     """[paper] = Fujimoto et al. (2018); [ppo-nn] = as ``algos.ppo`` where the paper is silent;
     [shared] as in ``algos.td3.LGConfig`` (the matched protocol's value)."""
 
@@ -474,7 +475,7 @@ class NNConfig:
 
 
 def _init_layers(rngs: list[np.random.Generator], shapes: list[tuple[int, int]], out_gain: float,
-                 device: str) -> networks.Params:
+                 device: str, dtype: torch.dtype = DTYPE) -> networks.Params:
     """[W_1, b_1, ...] with W_l (len(rngs), n_in, n_out): orthogonal, gain sqrt(2) except ``out_gain`` last.
 
     Layer by layer, network j draws only from ``rngs[j]`` (as ``networks.init_mlp``), so a seed's
@@ -484,27 +485,27 @@ def _init_layers(rngs: list[np.random.Generator], shapes: list[tuple[int, int]],
     for layer, (n_in, n_out) in enumerate(shapes):
         gain = out_gain if layer == len(shapes) - 1 else np.sqrt(2.0)
         W = np.stack([networks._orthogonal(g, n_in, n_out, gain) for g in rngs])
-        params.append(torch.tensor(W, dtype=DTYPE, device=device, requires_grad=True))
-        params.append(torch.zeros((len(rngs), n_out), dtype=DTYPE, device=device, requires_grad=True))
+        params.append(torch.tensor(W, dtype=dtype, device=device, requires_grad=True))
+        params.append(torch.zeros((len(rngs), n_out), dtype=dtype, device=device, requires_grad=True))
     return params
 
 
 def init_actor(rngs: list[np.random.Generator], n: int, m: int, hidden: tuple[int, ...], out_gain: float,
-               device: str) -> networks.Params:
+               device: str, dtype: torch.dtype = DTYPE) -> networks.Params:
     """M actors: n -> hidden[0] -> ... -> m."""
     sizes = (n, *hidden, m)
-    return _init_layers(rngs, list(zip(sizes[:-1], sizes[1:])), out_gain, device)
+    return _init_layers(rngs, list(zip(sizes[:-1], sizes[1:])), out_gain, device, dtype)
 
 
 def init_critics(rngs: list[np.random.Generator], n: int, m: int, hidden: tuple[int, ...], out_gain: float,
-                 device: str) -> networks.Params:
+                 device: str, dtype: torch.dtype = DTYPE) -> networks.Params:
     """Twin critics of each seed from its own generator: 2M networks, seed-major (2j + i is Q_i of seed j).
 
     Layer 1 takes (x, u); every later hidden layer takes the previous layer and u again (the paper's
     second layer is Linear(400 + action dim, 300)); the output layer takes the last hidden layer.
     """
     shapes = [(n + m, hidden[0])] + [(h + m, k) for h, k in zip(hidden[:-1], hidden[1:])] + [(hidden[-1], 1)]
-    return _init_layers([g for g in rngs for _ in range(2)], shapes, out_gain, device)
+    return _init_layers([g for g in rngs for _ in range(2)], shapes, out_gain, device, dtype)
 
 
 def actor_raw(actor: networks.Params, x: torch.Tensor) -> torch.Tensor:
@@ -541,6 +542,19 @@ def critic_forward(critics: networks.Params, x: torch.Tensor, u: torch.Tensor) -
     return h[..., 0].reshape(x.shape[0], 2, x.shape[1])
 
 
+def first_critic_forward(critics: networks.Params, x: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
+    """Q1 alone for the actor objective; avoid evaluating the unused Q2 branch."""
+    h = torch.cat([x,u],dim=-1)
+    n_layers = len(critics)//2
+    for layer in range(n_layers):
+        if 0 < layer < n_layers-1:
+            h = torch.cat([h,u],dim=-1)
+        h = torch.baddbmm(critics[2*layer+1][::2,None,:],h,critics[2*layer][::2])
+        if layer < n_layers-1:
+            h = torch.relu(h)
+    return h[...,0]
+
+
 def _validate_nn(cfg: NNConfig) -> None:
     if not cfg.hidden_sizes or min(cfg.hidden_sizes) < 1:
         raise ValueError("need at least one hidden layer, every width positive")
@@ -558,6 +572,7 @@ def _validate_nn(cfg: NNConfig) -> None:
 def train_nn(problem: envs.Problem, seeds: np.ndarray, cfg: NNConfig) -> dict:
     """Train one actor and twin critics per seed; return checkpoints and per-seed metrics (M, n_ckpt, ...)."""
     _validate_nn(cfg)
+    dtype = networks.resolve_dtype(cfg.device,cfg.precision)
     M, n, m = len(seeds), problem.n_state, problem.n_control
     gamma, B, L, dev = problem.gamma, cfg.batch_size, cfg.episode_length, cfg.device
     bound = getattr(problem, "action_bound", None)
@@ -567,8 +582,8 @@ def train_nn(problem: envs.Problem, seeds: np.ndarray, cfg: NNConfig) -> dict:
     init_rngs, collect_rngs, replay_rngs = ([np.random.default_rng(ss[k]) for ss in streams] for k in range(3))
 
     hidden = tuple(cfg.hidden_sizes)
-    actor = init_actor(init_rngs, n, m, hidden, cfg.actor_out_gain, dev)
-    critics = init_critics(init_rngs, n, m, hidden, cfg.critic_out_gain, dev)
+    actor = init_actor(init_rngs, n, m, hidden, cfg.actor_out_gain, dev, dtype)
+    critics = init_critics(init_rngs, n, m, hidden, cfg.critic_out_gain, dev, dtype)
     actor_target = [p.detach().clone() for p in actor]
     critics_target = [p.detach().clone() for p in critics]
     actor_opt, critic_opt = TorchAdam(actor, cfg.lr), TorchAdam(critics, cfg.lr)
@@ -578,7 +593,7 @@ def train_nn(problem: envs.Problem, seeds: np.ndarray, cfg: NNConfig) -> dict:
     x = x0.copy()
 
     def tensor(a: np.ndarray) -> torch.Tensor:
-        return torch.as_tensor(a, dtype=DTYPE, device=dev)
+        return torch.as_tensor(a, dtype=dtype, device=dev)
 
     def policy(obs: np.ndarray) -> np.ndarray:
         with torch.no_grad():
@@ -689,7 +704,7 @@ def train_nn(problem: envs.Problem, seeds: np.ndarray, cfg: NNConfig) -> dict:
             critic_opt.step(list(g_critic), ok.repeat_interleave(2))
             critic_updates += 1
             if critic_updates % cfg.policy_delay == 0:
-                actor_loss = -critic_forward(critics, xb, actor_forward(actor, xb, bound))[:, 0].mean(dim=1).sum()
+                actor_loss = -first_critic_forward(critics, xb, actor_forward(actor, xb, bound)).mean(dim=1).sum()
                 g_actor = torch.autograd.grad(actor_loss, actor)
                 actor_opt.step(list(g_actor), alive_t & networks.finite_by_seed(list(g_actor)))
                 actor_updates += 1
@@ -714,6 +729,7 @@ def train_nn(problem: envs.Problem, seeds: np.ndarray, cfg: NNConfig) -> dict:
         "includes_exploration": True, "step_zero": "NaN: no training transitions yet",
         "nonfinite_window": "-inf; failed seeds are not dropped", "higher_is_better": True,
     }
+    result["precision"] = str(dtype).removeprefix("torch.")
     result["config"] = asdict(cfg)
     result["action_bound"] = bound
     result["critic_updates"] = critic_updates

@@ -6,6 +6,9 @@ direction, parameter groups, clipping and failure masks; optimizer math lives he
 """
 from __future__ import annotations
 
+from functools import lru_cache
+from types import FunctionType
+
 import numpy as np
 import torch
 
@@ -61,21 +64,44 @@ class TorchAdam:
     """
 
     def __init__(self, params: list[torch.Tensor], lr: float, b1: float = 0.9, b2: float = 0.999, eps: float = 1e-8):
+        signature = (tuple((tuple(p.shape), p.stride(), p.dtype, p.device, p.requires_grad)
+                           for p in params), lr, b1, b2, eps)
+        self._tensor_update = _compiled_adam_update(signature)
         self.params, self.lr, self.b1, self.b2, self.eps = params, lr, b1, b2, eps
         self.m = [torch.zeros_like(p) for p in params]
         self.v = [torch.zeros_like(p) for p in params]
         self.t = torch.zeros(params[0].shape[0], dtype=torch.int64, device=params[0].device)
 
     def step(self, grads: list[torch.Tensor], mask: torch.Tensor) -> None:
-        self.t += mask
-        t = self.t.to(dtype=self.params[0].dtype).clamp(min=1)
-        c1, c2 = 1.0 - self.b1**t, 1.0 - self.b2**t
-        with torch.no_grad():
-            for i, (p, g) in enumerate(zip(self.params, grads)):
-                keep = mask.reshape((-1,) + (1,) * (g.dim() - 1))
-                g = torch.where(keep, g, torch.zeros_like(g))
-                self.m[i] = torch.where(keep, self.b1 * self.m[i] + (1 - self.b1) * g, self.m[i])
-                self.v[i] = torch.where(keep, self.b2 * self.v[i] + (1 - self.b2) * g**2, self.v[i])
-                shape = (-1,) + (1,) * (p.dim() - 1)
-                step = self.lr * (self.m[i] / c1.reshape(shape)) / (torch.sqrt(self.v[i] / c2.reshape(shape)) + self.eps)
-                p -= torch.where(keep, step, torch.zeros_like(step))
+        _adam_update(self.params, grads, self.m, self.v, self.t, mask,
+                     self.lr, self.b1, self.b2, self.eps, self._tensor_update)
+
+
+def _adam_update(params, grads, moments, variances, counters, mask, lr, b1, b2, eps, tensor_update):
+    counters += mask
+    t = counters.to(dtype=params[0].dtype).clamp(min=1)
+    c1, c2 = 1.0 - b1**t, 1.0 - b2**t
+    # Compute powers once per seed, outside the elementwise compiled kernel.
+    # Otherwise fusion can repeat float64 exponentiation for every parameter.
+    tensor_update(params, grads, moments, variances, mask, c1, c2, lr, b1, b2, eps)
+
+
+def _adam_tensors(params, grads, moments, variances, mask, c1, c2, lr, b1, b2, eps):
+    with torch.no_grad():
+        for i, (p, g) in enumerate(zip(params, grads)):
+            keep = mask.reshape((-1,) + (1,) * (g.dim() - 1))
+            g = torch.where(keep, g, torch.zeros_like(g))
+            moments[i] = torch.where(keep, b1 * moments[i] + (1 - b1) * g, moments[i])
+            variances[i] = torch.where(keep, b2 * variances[i] + (1 - b2) * g**2, variances[i])
+            shape = (-1,) + (1,) * (p.dim() - 1)
+            step = lr * (moments[i] / c1.reshape(shape)) / (torch.sqrt(variances[i] / c2.reshape(shape)) + eps)
+            p -= torch.where(keep, step, torch.zeros_like(step))
+
+
+@lru_cache(maxsize=128)
+def _compiled_adam_update(signature):
+    # Compilation is lazy: the first update compiles for its tensor shapes.
+    # Dynamo caches by code object. Isolate network layouts so a suite of distinct
+    # actors/critics does not exhaust one function's recompilation limit.
+    function = FunctionType(_adam_tensors.__code__.replace(), _adam_tensors.__globals__)
+    return torch.compile(function, fullgraph=True, dynamic=False)

@@ -99,3 +99,41 @@ def test_td_reports_all_active_seeds():
         td_mpc2.train_nn(envs.make_problem('lqr', gamma=.5), [3, 7], cfg)
     assert all(e[2] == (3, 7) for e in events)
     assert events[-1] == ('finish', 0, (3, 7))
+
+
+def test_cached_seeds_do_not_contribute_to_eta_rate():
+    p = display(total=32)
+    with p:
+        p.restore_batch(-1, tuple(range(24)))
+        task = p.bars.tasks[0]
+        assert task.completed == 24
+        assert str(progress.RemainingTime().render(task)) == '-:--:--'
+        p.restore_batch(-1, tuple(range(24)))
+        assert task.fields['cached'] == 24
+        p.complete_batch(0, (24, 25))
+        assert task.fields['work'] - task.fields['cached'] == 2
+
+
+def test_comparison_table_distinguishes_saved_active_and_queued(tmp_path):
+    from rich.console import Console
+    stream = StringIO()
+    jobs = [dict(out_dir=tmp_path/name/'td3-nn',algo_name='td3-nn',n_seeds=256)
+            for name in ('nlqr_00','nlqr_01')]
+    p = progress.ComparisonProgress(jobs,console=Console(file=stream,width=120))
+    p.restored('nlqr_00: td3-nn',32)
+    p.restored('nlqr_01: td3-nn',0)
+    p.started('batch',('nlqr_00: td3-nn',32,'cuda:0'))
+    p.console.print(p.render())
+    text = stream.getvalue()
+    assert '32/256' in text and '0/256' in text
+    assert 'running 32' in text and 'queued' in text
+    assert 'G32' not in text
+    assert p.rows['nlqr_00: td3-nn']['saved'] == 32
+    p.finished('batch')
+    p.restored('nlqr_00: td3-nn',64)
+    assert p.rows['nlqr_00: td3-nn']['saved'] == 64
+    p.interrupted = True
+    stream.seek(0)
+    stream.truncate()
+    p.console.print(p.render())
+    assert 'paused' in stream.getvalue()

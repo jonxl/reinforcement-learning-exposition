@@ -179,7 +179,7 @@ def cmd_devices(args):
           'Structured variants and Monte Carlo use CPU.')
 
 
-def add_device_args(parser):
+def add_device_args(parser, seed_batch_help=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--cpu', dest='device', action='store_const', const='cpu',
                        help='force CPU execution')
@@ -189,14 +189,30 @@ def add_device_args(parser):
                        help='automatically select usable NVIDIA/AMD GPUs, otherwise CPU (default)')
     parser.set_defaults(device='auto')
     parser.add_argument("--workers-per-gpu", type=int, default=1,
-                        help="concurrent training processes per GPU (default: 1)")
+                        help="concurrent training processes per GPU (default: %(default)s)")
     parser.add_argument('--seed-batch-size', type=int, default=None,
-                        help='independent seeds per job (GPU default: 1024 for ppo-nn, 256 for td-mpc2-nn); separate from total --seeds')
+                        help=seed_batch_help or 'independent seeds per job (GPU default: 1024 for ppo-nn, 256 for td-mpc2-nn); separate from total --seeds')
+
+
+def cmd_continue_comparison(args):
+    from utils.continuation import continue_comparison
+    continue_comparison(args.source,args.destination,args.device,args.inspect,
+                        seed_batch_size=args.seed_batch_size,
+                        workers_per_gpu=args.workers_per_gpu, cpu_workers=args.cpu_workers)
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser('continue-comparison', help='reuse completed comparison runs and seed batches')
+    p.add_argument('source')
+    p.add_argument('destination')
+    p.add_argument('--inspect', action='store_true', help='list saved seeds without copying or training')
+    add_device_args(p, seed_batch_help='independent seeds per problem/algorithm batch (default: 32)')
+    p.add_argument('--cpu-workers', type=int, default=4, help='active CPU seed batches across all problems (default: 4)')
+    p.set_defaults(func=cmd_continue_comparison, workers_per_gpu=2, seed_batch_size=32)
+    p.description = 'All LQR/NLQR problems feed a shared batch queue. Defaults: 32 seeds per batch, 2 active batches per GPU, 4 CPU batches.'
 
     p = sub.add_parser('devices', help='inspect PyTorch, GPU runtime and batched kernel support')
     p.set_defaults(func=cmd_devices)

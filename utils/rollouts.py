@@ -29,7 +29,7 @@ import time
 import multiprocessing as mp
 from contextlib import ExitStack, redirect_stdout, redirect_stderr
 from concurrent.futures import ProcessPoolExecutor, wait, FIRST_COMPLETED
-from dataclasses import fields, replace
+from dataclasses import asdict, fields, replace
 from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -170,6 +170,7 @@ def _run_chunk(algo_name: str, problem_name: str, gamma: float, problem_params: 
         result = algo.train(problem,chunk,cfg)
         result.update(audit.export(result))
         result.setdefault("precision", "float64")
+        result['torch_adam_backend'] = 'compiled' if algo.variant == 'nn' else 'not_used'
     return result
 
 
@@ -235,6 +236,8 @@ def run(
     device: str = "cpu",
     seed_batch_size: int | None = None,
     workers_per_gpu: int = 1,
+    resume: bool = False,
+    batch_queue=None,
 ) -> Path:
     """Run ``n_seeds`` evaluation seeds of one algorithm on one problem and save the results."""
     algo_name = canonical_name(algo_name)
@@ -248,7 +251,8 @@ def run(
         raise ValueError('seed_batch_size must be positive')
     if workers_per_gpu < 1:
         raise ValueError('workers_per_gpu must be positive')
-    devices = gpu.select_devices(device, supports_gpu='cuda' in algo.devices, label=algo_name)
+    select_devices = gpu.select_devices if batch_queue is None else batch_queue.select_devices
+    devices = select_devices(device, supports_gpu='cuda' in algo.devices, label=algo_name)
     cfg = make_config(algo, overrides)
     problem_params = dict(problem_params or {})
     problem = envs.make_problem(problem_name, gamma, **problem_params)
@@ -258,7 +262,8 @@ def run(
     if use_gpu:
         batch_size = seed_batch_size or algo.gpu_seed_batch
         chunks = [eval_seeds[i:i+batch_size] for i in range(0, n_seeds, batch_size)]
-        devices = devices[:len(chunks)]
+        if batch_queue is None:
+            devices = devices[:len(chunks)]
         actual_workers = min(len(chunks), len(devices) * workers_per_gpu)
     else:
         actual_workers = workers or min(os.cpu_count() or 1, n_seeds)
@@ -273,36 +278,128 @@ def run(
     context = dict(algo=algo_name, problem=problem_name, problem_params=problem_params,
                    gamma=gamma, master_seed=master_seed, provenance=source)
 
-    def completed(index, result):
+    def validate_saved(arrays, metadata, expected_seeds):
+        for key in ('algo', 'problem', 'problem_params', 'gamma', 'master_seed'):
+            if metadata.get(key) != context[key]:
+                raise ValueError(f'Resume mismatch: {key}')
+        normalized = lambda value: json.loads(json.dumps({k:v for k,v in value.items() if k != 'device'}))
+        saved_config = dict(metadata['config'])
+        if algo_name == 'td3-nn':
+            saved_config.setdefault('precision','float64')  # Historical TD3 hardcoded float64.
+        if normalized(saved_config) != normalized(asdict(cfg)):
+            raise ValueError('Resume mismatch: training configuration')
+        if not np.array_equal(arrays['seeds'], expected_seeds):
+            raise ValueError('Resume mismatch: seed IDs or batch layout')
+        if arrays['steps'][-1] != cfg.total_steps:
+            raise ValueError('Cannot reuse an incomplete seed batch')
+
+    if resume and (out_dir/'meta.json').exists():
+        arrays, metadata = load(out_dir)
+        validate_saved(arrays, metadata, eval_seeds)
+        if batch_queue is not None:
+            batch_queue.restored(f'{out_dir.parent.name}: {algo_name}', n_seeds)
+        print(f'{out_dir.parent.name}: {algo_name}: reuse completed run ({n_seeds} seeds)', flush=True)
+        return out_dir
+
+    # Cache identity is the saved seed IDs, independent of execution grouping.
+    cached = []
+    batch_ids = list(range(len(chunks)))
+    if resume:
+        folders = sorted((out_dir/'batches').glob('[0-9]*'))
+        used = set()
+        allowed = set(eval_seeds.tolist())
+        for folder in folders:
+            if not (folder/'meta.json').exists():
+                continue  # Interrupted write: no committed batch.
+            arrays, metadata = load(folder)
+            ids = arrays['seeds']
+            validate_saved(arrays, metadata, ids)
+            values = ids.tolist()
+            if ids.ndim != 1 or not values or len(set(values)) != len(values) or not set(values) <= allowed:
+                raise ValueError('Resume mismatch: invalid seed IDs')
+            if used.intersection(values):
+                raise ValueError('Resume mismatch: duplicate cached seed IDs')
+            used.update(values)
+            cached.append((int(folder.name), ids, arrays, metadata))
+        remaining = np.array([seed for seed in eval_seeds if seed not in used], dtype=eval_seeds.dtype)
+        size = max(map(len, chunks))
+        pending = [remaining[i:i+size] for i in range(0, len(remaining), size)]
+        next_id = max((int(folder.name) for folder in folders), default=-1) + 1
+        chunks = [entry[1] for entry in cached] + pending
+        batch_ids = [entry[0] for entry in cached] + list(range(next_id, next_id+len(pending)))
+
+    parts = [None] * len(chunks)
+    batch_records = [None] * len(chunks)
+    def record(index, result, metadata):
+        if resume:
+            result['config'] = json.loads(json.dumps(result['config']))
+            if algo_name == 'td3-nn':
+                result['config'].setdefault('precision','float64')
+            backend = result.pop('torch_adam_backend', metadata.get('torch_adam_backend', 'legacy_unrecorded'))
+            result['seed_adam_backend'] = np.full(len(chunks[index]),backend,dtype='<U32')
+            # These clocks belong to different process invocations, not one timeline.
+            result.pop('experiment_elapsed_seconds', None)
+            result.pop('torch_adam_backend_requested', None)
+        parts[index] = result
+        batch_records[index] = dict(index=batch_ids[index], seeds=chunks[index].tolist(),
+            provenance=metadata.get('provenance',source),
+            torch_adam_backend=metadata.get('torch_adam_backend','legacy_unrecorded'))
+
+    for index, (_, _, arrays, metadata) in enumerate(cached):
+        result = {**{k:v for k,v in arrays.items() if k != 'seeds'},
+                  **{k:v for k,v in metadata.items() if k not in context}}
+        record(index,result,metadata)
+    missing = [i for i,p in enumerate(parts) if p is None]
+    pending_chunks = [chunks[i] for i in missing]
+    if batch_queue is not None:
+        batch_queue.restored(f'{out_dir.parent.name}: {algo_name}',
+                            sum(len(chunks[i]) for i, part in enumerate(parts) if part is not None))
+
+    def completed(local_index, result):
+        index = missing[local_index]
         if 'checkpoint_clock_seconds' in result:
             result['experiment_elapsed_seconds'] = result.pop('checkpoint_clock_seconds')-t0
-            result['seed_batch_index'] = np.full(len(chunks[index]),index,dtype=np.int64)
-        save_batch(out_dir, index, chunks[index], result, context)
+            result['seed_batch_index'] = np.full(len(chunks[index]),batch_ids[index],dtype=np.int64)
+        save_batch(out_dir, batch_ids[index], chunks[index], result, context)
+        record(index,result,dict(context,torch_adam_backend=result.get('torch_adam_backend','legacy_unrecorded')))
 
-    print(f'{algo_name}: devices={devices}, workers={actual_workers}, seed batches={len(chunks)}', flush=True)
+    print(f'{algo_name}: devices={devices}, workers={actual_workers}, '
+          f'seed batches={len(chunks)}, cached={len(chunks)-len(missing)}, '
+          f'cached seeds={sum(len(chunks[i]) for i, part in enumerate(parts) if part is not None)}', flush=True)
     t0 = time.perf_counter()
-    with RunProgress(f'{problem_name}: {algo_name}', n_seeds) as progress, ExitStack() as stack:
+    display = RunProgress(f'{out_dir.parent.name}: {algo_name}', n_seeds)
+    if batch_queue is not None:
+        display.enabled = False
+        display.bars.disable = True  # Concurrent runs use labelled completion lines, not competing live displays.
+    with display as progress, ExitStack() as stack:
+        for index, part in enumerate(parts):
+            if part is not None:
+                progress.restore_batch(-index-1,chunks[index])
         queue = None
-        if progress.enabled and (use_gpu or actual_workers > 1):
+        if missing and progress.enabled and (use_gpu or actual_workers > 1):
             manager = stack.enter_context(mp.get_context('spawn').Manager())
             queue = manager.Queue()
-        if use_gpu:
-            parts = _device_batches(algo_name, problem_name, gamma, problem_params, chunks, cfg, devices,
-                                 workers_per_gpu, progress, queue, completed)
-        elif actual_workers == 1:
-            parts = []
-            for index, chunk in enumerate(chunks):
-                with reporting(progress.handle if progress.enabled else lambda event: None, index):
-                    parts.append(_run_chunk(algo_name, problem_name, gamma, problem_params, chunk, cfg))
-                completed(index, parts[-1])
-                progress.complete_batch(index, chunk)
-        else:
-            parts = _device_batches(algo_name, problem_name, gamma, problem_params, chunks, cfg,
-                                    ['cpu'], actual_workers, progress, queue, completed)
+        if missing and batch_queue is not None:
+            batch_queue.run(algo_name, problem_name, gamma, problem_params, pending_chunks, cfg,
+                            devices, progress, completed)
+        elif missing and (use_gpu or actual_workers > 1):
+            _device_batches(algo_name, problem_name, gamma, problem_params, pending_chunks, cfg,
+                            devices if use_gpu else ['cpu'], workers_per_gpu if use_gpu else actual_workers,
+                            progress, queue, completed)
+        elif missing:
+            for local_index, chunk in enumerate(pending_chunks):
+                with reporting(progress.handle if progress.enabled else lambda event: None, local_index):
+                    result = _run_chunk(algo_name, problem_name, gamma, problem_params, chunk, cfg)
+                completed(local_index,result)
+                progress.complete_batch(local_index,chunk)
     wall = time.perf_counter() - t0
 
     result = merge_batches(parts, list(map(len, chunks)))
     arrays = {key: value for key, value in result.items() if isinstance(value, np.ndarray)}
+    merged_seeds = np.concatenate(chunks)
+    positions = {int(seed): i for i, seed in enumerate(merged_seeds)}
+    order = [positions[int(seed)] for seed in eval_seeds]
+    arrays = {key: value if key == 'steps' else value[order] for key, value in arrays.items()}
     arrays['seeds'] = eval_seeds
     scalars = {key: value for key, value in result.items() if key not in arrays}
 
@@ -330,6 +427,17 @@ def run(
         "created": datetime.now().isoformat(timespec="seconds"),
         **scalars,
     }
+    if batch_queue is not None:
+        meta['execution']['shared_queue'] = dict(workers_per_gpu=batch_queue.workers_per_gpu,
+                                                cpu_workers=batch_queue.cpu_workers)
+        meta['execution']['timing_note'] = 'Concurrent workloads; wall time includes queue waits and device contention.'
+    if resume:
+        meta['continuation_batches'] = batch_records
+        meta['torch_adam_backend'] = sorted(set(arrays['seed_adam_backend'].tolist()))
+        meta['reused_seed_batches'] = len(chunks)-len(missing)
+        if meta['reused_seed_batches']:
+            meta['continuation_wall_seconds'] = meta.pop('wall_seconds')
+            meta['timing_note'] = 'Continuation invocation only; original total wall time is unavailable for partial runs.'
     save_result(out_dir, arrays, meta)
     return out_dir
 

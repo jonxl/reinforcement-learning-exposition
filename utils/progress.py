@@ -81,18 +81,21 @@ class RemainingTime(TimeRemainingColumn):
     def render(self, task):
         if not task.fields.get('aggregate', False):
             return super().render(task)
-        work = task.fields.get('work', 0.)
+        cached = task.fields.get('cached', 0.)
+        work = task.fields.get('work', 0.) - cached
         if task.finished:
             return Text('0:00:00')
         if work <= 0 or task.elapsed is None:
             return Text('-:--:--')
-        seconds = ceil(task.elapsed * max(0., task.total-work) / work)
+        seconds = ceil(task.elapsed * max(0., task.total-cached-work) / work)
         return Text(str(timedelta(seconds=seconds)))
 
 
 class RunProgress:
     """Only the parent renders. Completed seed rows disappear immediately."""
     def __init__(self, label, total, console=None):
+        self.label, self.total = label, total
+        self.cached = 0
         self.console = console or Console(stderr=True)
         self.enabled = self.console.is_terminal
         self.bars = Progress(TextColumn('{task.description}'), BarColumn(bar_width=12),
@@ -151,6 +154,12 @@ class RunProgress:
                 except Empty:
                     break
 
+    def restore_batch(self, batch, seeds):
+        before = len(self.completed)
+        self.complete_batch(batch, seeds)
+        self.cached += len(self.completed) - before
+        self.bars.update(self.overall, cached=self.cached)
+
     def complete_batch(self, batch, seeds):
         self.handle(('finish', batch, seeds))
 
@@ -161,3 +170,98 @@ class RunProgress:
         if exc_type is not None:
             self.bars.update(self.overall, detail='interrupted; incomplete')
         self.bars.stop()
+
+
+class ComparisonProgress:
+    """One table for all problems; saved counts advance only after disk writes."""
+    def __init__(self, jobs, workers_per_gpu=2, cpu_workers=4, console=None):
+        from threading import RLock
+        self.console = console or Console(stderr=True)
+        self.lock = RLock()
+        self.rows = {}
+        self.running = {}
+        self.workers_per_gpu, self.cpu_workers = workers_per_gpu, cpu_workers
+        self.interrupted = False
+        self.live = None
+        for job in jobs:
+            problem = job['out_dir'].parent.name
+            algo = job['algo_name']
+            self.rows[f'{problem}: {algo}'] = dict(problem=problem, algo=algo,
+                total=job['n_seeds'], saved=0, checked=False)
+
+    def restored(self, label, count):
+        with self.lock:
+            row = self.rows[label]
+            row.update(saved=count, checked=True)
+
+    def started(self, token, activity):
+        with self.lock:
+            self.running[token] = (*activity, time.monotonic())
+
+    def finished(self, token):
+        with self.lock:
+            self.running.pop(token, None)
+
+    def render(self):
+        from rich.table import Table
+        from rich.console import Group
+        with self.lock:
+            algorithms = list(dict.fromkeys(row['algo'] for row in self.rows.values()))
+            problems = list(dict.fromkeys(row['problem'] for row in self.rows.values()))
+            structured = [algo for algo in algorithms if algo.endswith('-lg')]
+            algorithms = [algo for algo in algorithms if algo not in structured]
+            title = 'Comparison paused — completed batches are saved' if self.interrupted else 'Comparison progress'
+            table = Table(title=title, caption=(
+                f'Saved/total per algorithm. Running N = N active seeds, not yet saved. '
+                f'Limits: {self.workers_per_gpu} GPU batches/device; {self.cpu_workers} CPU batches.'))
+            table.add_column('Problem', no_wrap=True)
+            names = {'monte_carlo':'MC', 'td-mpc2-lg':'MPC2-LG', 'td-mpc2-nn':'MPC2-NN'}
+            for algo in algorithms:
+                table.add_column(names.get(algo,algo.upper()), justify='center')
+            for problem in problems:
+                cells = []
+                for algo in algorithms:
+                    label = f'{problem}: {algo}'
+                    row = self.rows.get(label)
+                    if row is None:
+                        cells.append(Text('—',style='dim'))
+                        continue
+                    active = [a for a in self.running.values() if a[0] == label]
+                    if not row['checked']:
+                        detail, style = 'checking', 'dim'
+                    elif row['saved'] == row['total']:
+                        detail, style = 'done', 'green'
+                    elif self.interrupted:
+                        detail, style = 'paused', 'yellow'
+                    elif active:
+                        count = sum(a[1] for a in active)
+                        detail, style = f'running {count}', '#7aa2c8'
+                    else:
+                        detail, style = 'queued', 'yellow'
+                    count = f"{row['saved']}/{row['total']}" if row['checked'] else '—'
+                    separator = '\n' if detail.startswith('running ') else ' '
+                    cells.append(Text(f'{count}{separator}{detail}', style=style))
+                table.add_row(problem, *cells)
+            notes = []
+            for row in self.rows.values():
+                if row['algo'] in structured:
+                    label = f"{row['problem']}: {row['algo']}"
+                    active = sum(a[1] for a in self.running.values() if a[0] == label)
+                    state = ('checking' if not row['checked'] else 'saved' if row['saved'] == row['total']
+                             else 'paused' if self.interrupted else f'running {active}' if active else 'queued')
+                    notes.append(f"{row['algo']} {row['saved']}/{row['total']} {state}")
+            return Group(Text('LQR structured: ' + '; '.join(notes)) if notes else Text(''), table)
+
+    def __enter__(self):
+        from rich.live import Live
+        if self.console.is_terminal:
+            self.live = Live(get_renderable=self.render, console=self.console, refresh_per_second=2, vertical_overflow='visible')
+            self.live.start()
+        return self
+
+    def __exit__(self, kind, value, traceback):
+        self.interrupted = kind is not None
+        if self.live is not None:
+            self.live.stop()
+        else:
+            self.console.print(self.render())

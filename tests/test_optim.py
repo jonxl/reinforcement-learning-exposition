@@ -3,7 +3,44 @@ import numpy as np
 import pytest
 import torch
 
-from utils.optim import NumpyAdam, TorchAdam
+from utils.optim import NumpyAdam, TorchAdam, _adam_tensors
+
+
+@pytest.mark.parametrize('device', ['cpu', pytest.param('cuda:0', marks=pytest.mark.skipif(
+    not torch.cuda.is_available(), reason='requires GPU'))])
+@pytest.mark.parametrize('dtype', [torch.float32, torch.float64])
+def test_compiled_matches_eager_masked_state(device, dtype):
+    generator = torch.Generator().manual_seed(42)
+    initial = [torch.randn(shape, generator=generator, dtype=dtype).to(device)
+               for shape in ((3, 4, 5), (3, 5))]
+    eager = TorchAdam([p.clone().requires_grad_() for p in initial], .003)
+    eager._tensor_update = _adam_tensors  # Test-only unfused reference.
+    compiled = TorchAdam([p.clone().requires_grad_() for p in initial], .003)
+    for selected in ([True, True, True], [True, False, True], [False]*3,
+                     [False, True, True], [True]*3):
+        mask = torch.tensor(selected, device=device)
+        grads = [torch.randn(p.shape, generator=generator, dtype=dtype).to(device) for p in initial]
+        for g in grads:
+            g[~mask] = torch.nan
+        frozen = [[p.detach().clone() for p in group]
+                  for group in (compiled.params, compiled.m, compiled.v)]
+        counts = compiled.t.clone()
+        eager.step(grads, mask)
+        compiled.step(grads, mask)
+        torch.testing.assert_close(eager.t, compiled.t, rtol=0, atol=0)
+        torch.testing.assert_close(compiled.t[~mask], counts[~mask], rtol=0, atol=0)
+        for old, expected, actual in zip(frozen, (eager.params, eager.m, eager.v),
+                                        (compiled.params, compiled.m, compiled.v)):
+            for before, a, b in zip(old, expected, actual):
+                torch.testing.assert_close(a, b, rtol=2e-5 if dtype == torch.float32 else 1e-12,
+                                           atol=1e-7 if dtype == torch.float32 else 1e-14)
+                torch.testing.assert_close(before[~mask], b[~mask], rtol=0, atol=0)
+
+
+def test_compilation_is_unconditional(monkeypatch):
+    monkeypatch.setenv('RL_ADAM_BACKEND', 'eager')  # Obsolete setting has no effect.
+    optimizer = TorchAdam([torch.ones(2, 3)], .001)
+    assert optimizer._tensor_update is not _adam_tensors
 
 
 @pytest.mark.parametrize('maximize', [False, True])

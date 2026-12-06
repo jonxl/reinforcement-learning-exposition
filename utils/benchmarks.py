@@ -449,6 +449,12 @@ def problem_report(runs, out, problem_id=None):
             intro += ' These generated NLQR instances have an analytic open-loop contraction guarantee.'
         elif meta['benchmark_profile'] == 'aggressive':
             intro += ' These generated NLQR instances use stronger coupling and locally unstable open-loop dynamics.'
+    continued = [label(c.name) for c,_,m in runs if m.get('reused_seed_batches')]
+    if continued:
+        intro += (' Continued seed batches: '+', '.join(continued)+
+                  '. Saved batches retain their original implementation; new batches use current code. '
+                  'Per-batch provenance and per-seed Adam backends are retained. '
+                  'Total runtime across interrupted invocations is unavailable.')
     if meta.get('problem_specification'):
         spec = meta['problem_specification']
         intro += (f" Applied actions are clipped to +/-{spec['action_bound']}; "
@@ -663,7 +669,7 @@ def compile_report(out):
 
 def run_suite(out, count=10, seeds=2, steps=4096, workers=1, generator_seed=0,
               master_seed=0, gamma=.99, algorithms=rollouts.DEFAULT_BENCHMARK_ALGOS, profile="moderate", checkpoints=4, device="cpu", seed_batch_size=None, workers_per_gpu=1,
-              training_profile="suite", include_lqr_reference=True):
+              training_profile="suite", include_lqr_reference=True, prepare_only=False):
     algorithms = canonical_algorithms(algorithms)
     if training_profile not in ("suite", "matched"):
         raise ValueError("Unknown training profile")
@@ -702,7 +708,9 @@ def run_suite(out, count=10, seeds=2, steps=4096, workers=1, generator_seed=0,
         if not np.isclose(ev['J'][0], problem.J_star, atol=1e-9, rtol=1e-9):
             raise ValueError(f"optimal rollout failed for {name}")
         manifest['cases'].append(entry)
-    (root / 'problems.json').write_text(json.dumps(manifest, indent=2))
+    rollouts.atomic_write(root / 'problems.json', lambda stream: stream.write(json.dumps(manifest, indent=2).encode()))
+    if prepare_only:
+        return root
     rows = []
     for name, kind, params in cases:
         for algo in algorithms:
