@@ -148,7 +148,17 @@ class SACLG(Algorithm):
     presets = {'matched': {}, 'suite': {}}
 
 
-VARIANTS = {cls.name: cls for cls in (PPONN, PPOLG, TDMPC2LG, TDMPC2NN, TD3LG, TD3NN, MonteCarlo, SACLG)}
+class SACNN(Algorithm):
+    family, name, variant, backend = 'sac', 'sac-nn', 'nn', 'algos.sac'
+    config_name, train_name = 'NNConfig', 'train_nn'
+    devices = ('cpu', 'cuda')
+    label, color_slot = 'SAC-NN', 8
+    role = ('Neural SAC-v2: squashed state-dependent Gaussian actor, twin 256-256 ReLU '
+            'soft-Q critics and learned temperature; deterministic physical-cost evaluation.')
+    presets = {'matched': {}, 'suite': {}}
+
+
+VARIANTS = {cls.name: cls for cls in (PPONN, PPOLG, TDMPC2LG, TDMPC2NN, TD3LG, TD3NN, MonteCarlo, SACLG, SACNN)}
 ALIASES = {'ppo': 'ppo-nn', 'ppo_linear': 'ppo-lg', 'ppo-lq': 'ppo-lg',
            'tdmpc2_lq': 'td-mpc2-lg', 'td-mpc2-lq': 'td-mpc2-lg'}
 

@@ -1,8 +1,9 @@
 # reinforcement-learning-exposition
 
-Structured SAC is available as `sac-lg` for LQR comparisons; see
-[the SAC adaptation and matched protocol](docs/sac-lqr.md). Select it explicitly;
-existing comparison defaults are unchanged, and neural SAC/NLQR is not yet implemented.
+SAC is available as `sac-lg` for LQR and `sac-nn` for LQR/NLQR comparisons.
+See [the structured adaptation](docs/sac-lqr.md) and
+[neural SAC setup and WSL commands](docs/sac-nn.md). Select SAC explicitly;
+existing comparison defaults are unchanged.
 
 Compare reinforcement-learning algorithms on control problems with known optimal
 costs. Run independent training seeds, measure how far each policy is from optimal,
@@ -87,7 +88,7 @@ python scripts/run.py suite \
   --out results/nonlinear_suite
 ```
 
-All seven registered variants support these scalar-action suite problems, including
+The original seven variants and `sac-nn` support these scalar-action suite problems, including
 the vector structured `td-mpc2-lg` implementation. See [algorithm settings](docs/algos.md)
 for network sizes, actor/critic counts, and learning defaults. For a small trial, use
 `--count 1 --seeds 2 --steps 4096 --checkpoints 4` and a fresh output directory.

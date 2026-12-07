@@ -2,8 +2,8 @@
 
 `sac-lg` implements the twin-Q, no-separate-value-network SAC formulation from
 [Haarnoja et al. (2019)](https://arxiv.org/abs/1812.05905). It is a structured
-function-class adaptation, not a neural implementation. NLQR is intentionally
-rejected until a separately validated implementation is available.
+function-class adaptation, not a neural implementation. SAC-LG rejects NLQR; use the separately implemented [SAC-NN](sac-nn.md)
+for neural NLQR experiments.
 
 The actor has learned linear location `-Kx` and state-independent log standard
 deviation. Each reward critic uses the same symmetric quadratic features plus a
