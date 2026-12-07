@@ -1,5 +1,10 @@
 # Algorithm settings
 
+`sac-lg` additionally supports unbounded and bounded LQR through the same runner.
+See [Structured SAC for LQR](sac-lqr.md) for its actor/critic representations,
+entropy objective, declared defaults and evaluation convention. The historical
+seven-variant configurations below are unchanged; SAC must be selected explicitly.
+
 [README](../README.md) · [Running experiments](usage.md) · [Reading the graphs](reading-the-graphs.md) · [Creating reports](reports.md)
 
 This reference describes the current implementations and default settings. Values
