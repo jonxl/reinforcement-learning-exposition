@@ -10,14 +10,23 @@ Run commands from the repository root with Python 3.12+ and `uv` installed:
 python scripts/run.py devices
 ```
 
-The launcher installs the dependencies and the `lq` extra (Numba) in a dedicated
-`.venv-hardware` environment, then reports the installed PyTorch backend and
-usable devices. `devices` probes kernels without training. All commands below
-use this launcher so an AMD installation is preserved.
+The launcher picks one PyTorch build from `uv.lock` for this machine: `cu132`
+when `nvidia-smi` is found, `rocm` when `rocminfo`, `amd-smi` or `/dev/kfd` is
+found, otherwise `cpu` (always `cpu` on macOS). It then runs `uv run --extra
+<backend> --extra lq main.py ...` in the project `.venv`, so NVIDIA machines do
+not download ROCm packages and AMD/CPU machines do not download CUDA packages.
+`devices` reports the installed backend and probes kernels without training.
 
-The existing `uv sync --extra lq` / `uv run main.py ...` workflow remains available
-for the repository's NVIDIA lockfile. It pins CUDA wheels on Linux and Windows;
-it is not the AMD setup path. The two environments are separate.
+Without the launcher, name the backend yourself on every `uv` command:
+
+```sh
+uv run --extra cu132 --extra lq main.py devices   # NVIDIA
+uv run --extra rocm  --extra lq main.py devices   # AMD (Linux)
+uv run --extra cpu   --extra lq main.py devices   # CPU only
+```
+
+A bare `uv sync` or `uv run main.py` installs no PyTorch (uv syncs exactly the
+extras requested), and `main.py` then says so.
 
 ## Start with one run
 
@@ -184,12 +193,10 @@ python scripts/run.py devices
 python scripts/run.py run --algo ppo-nn --seeds 64 --seed-batch-size 8 --workers-per-gpu 2
 ```
 
-The first invocation creates `.venv-hardware` using Python 3.12 and installs
-`pyproject.toml` requirements with `uv pip install --torch-backend auto`.
-uv selects a backend based on detected hardware/drivers. Setup requires network
-access; later invocations reuse the environment. The launcher does not install
-drivers. AMD ROCm requires an officially supported GPU/OS/driver combination;
-not every Radeon or AMD operating-system configuration is supported.
+The first invocation syncs `.venv` from `uv.lock` with the detected backend
+extra; this needs network access, and later invocations only check the lock. The
+launcher does not install drivers. AMD ROCm requires an officially supported
+GPU/OS/driver combination; not every Radeon or AMD configuration is supported.
 
 PyTorch ROCm deliberately uses `torch.cuda` and `cuda:0` device names. These names
 in logs therefore do not imply NVIDIA. `devices` and each run's provenance record
@@ -203,22 +210,17 @@ when no GPU can be used. `--cpu` avoids GPU probing. Structured algorithms and
 Monte Carlo stay on CPU. Apple MPS and Intel XPU execution are not implemented.
 An Intel PyTorch build selected by uv will therefore use CPU in this project.
 
-To refresh setup after changing GPUs/drivers, use `--refresh-env`. To select a
-backend explicitly, use `--torch-backend` (a value supported by the installed uv):
+To override detection, pass `--torch-backend cpu|cu132|rocm` or set
+`RL_TORCH_BACKEND`. Switching backend replaces the PyTorch build in `.venv`:
 
 ```sh
-python scripts/run.py --refresh-env devices
 python scripts/run.py --torch-backend cpu devices
 ```
 
-For an explicit ROCm/CUDA backend, pass the same `--torch-backend` on subsequent
-launcher calls, or set `RL_TORCH_BACKEND` in your shell. Otherwise the default
-`auto` selection is reapplied. Changing project requirements also reruns setup.
-This hardware-specific environment resolves dependency versions from the project
-constraints rather than the NVIDIA `uv.lock`. Its exact installed versions are
-saved in `.venv-hardware/requirements-resolved.txt`; run provenance records
+All three builds are pinned in `uv.lock` (torch 2.15.0 `+cu132`, `+rocm7.14`,
+`+cpu`), so every machine resolves the same versions; run provenance records
 PyTorch, NumPy, runtime versions, platform, and source hashes. Preserve these with
-results. The locked NVIDIA workflow remains available for reproducing that setup.
+results.
 
 All three neural variants train independent seeds together:
 
@@ -229,7 +231,7 @@ All three neural variants train independent seeds together:
 | `algos/ppo.py` | Neural actor and critic, one independent parameter set per seed |
 | `algos/td3.py` | Neural actor and twin critics; the critic axis is flattened as `2 * seeds` |
 | `algos/td_mpc2.py` | Neural world model, critic ensemble, and sampling planner batched over seeds |
-| `utils/gpu.py` | Hardware environment setup, NVIDIA/AMD discovery, kernel probes and CPU fallback |
+| `utils/gpu.py` | PyTorch backend detection for the launcher, NVIDIA/AMD discovery, kernel probes and CPU fallback |
 | `utils/rollouts.py` | Splitting seed batches, scheduling processes and merging results |
 | `utils/envs.py` | CPU NumPy simulation, costs and reference scoring; neural policy calls transfer tensors |
 
@@ -366,7 +368,7 @@ One file per algorithm family:
 | `utils/learning_curves.py` | Concentration bounds and learning-curve statistics |
 | `utils/graphs.py`, `utils/benchmarks.py` | Figures; suites, matched comparison and reports |
 | `utils/progress.py` | Terminal progress |
-| `utils/gpu.py` | Hardware environment setup, device detection and CPU fallback; independent of algorithms |
+| `utils/gpu.py` | PyTorch backend detection, device detection and CPU fallback; independent of algorithms |
 | `utils/rollouts.py` | Run driver, batch merging and persistence |
 | `utils/scheduling.py`, `utils/resources.py` | Shared worker queue and memory-aware admission |
 | `utils/continuation.py` | Fixed comparison setup, inspection and completed-batch resume |

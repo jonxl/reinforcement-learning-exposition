@@ -22,9 +22,10 @@ python scripts/run.py crude --algos monte_carlo --problem lqr \
   --set total_steps=10000 n_checkpoints=10
 ```
 
-The launcher creates `.venv-hardware` on first use and lets uv select a PyTorch
-build for the detected hardware (NVIDIA CUDA, AMD ROCm, or CPU). Subsequent runs
-reuse it. Neural training automatically selects usable GPUs, with CPU fallback;
+The launcher checks for an NVIDIA (`nvidia-smi`) or AMD (`rocminfo`, `amd-smi`,
+`/dev/kfd`) driver and runs uv with the matching locked PyTorch build (`cu132`,
+`rocm` or `cpu`), so packages for absent hardware are never downloaded. Neural
+training automatically selects usable GPUs, with CPU fallback;
 pass `--cpu` to force CPU. AMD needs a supported GPU, OS and driver.
 See [hardware setup and batching](docs/usage.md#hardware-setup-and-seed-batching).
 

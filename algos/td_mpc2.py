@@ -34,7 +34,7 @@ except ImportError:  # optional 'lq' extra
     def njit(**_):
         def wrap(function):
             def missing(*args, **kwargs):
-                raise ImportError('TD-MPC2-LG needs numba: uv sync --extra lq')
+                raise ImportError('TD-MPC2-LG needs numba: use python scripts/run.py, or add --extra lq to uv run')
             return missing
         return wrap
 

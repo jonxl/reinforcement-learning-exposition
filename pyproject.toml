@@ -6,11 +6,46 @@ dependencies = [
     "matplotlib>=3.11.2",
     "numpy>=2.5.5",
     "scipy>=1.18.1",
-    "torch>=2.15.0",
     "rich>=14.1.0",
 ]
 
+# PyTorch is chosen per machine: exactly one of cpu / cu132 (NVIDIA) / rocm (AMD).
+# python scripts/run.py picks it from the installed GPU driver tools.
 [project.optional-dependencies]
+cpu = ["torch>=2.15.0"]
+cu132 = ["torch>=2.15.0"]
+rocm = [
+    "torch>=2.15.0",
+    "rocm[device-all,libraries]==7.14.*; sys_platform == 'linux'",
+    "rocm-sdk-core; sys_platform == 'linux'",
+    "rocm-sdk-libraries; sys_platform == 'linux'",
+    "triton-rocm; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1010; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1011; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1012; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1030; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1031; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1032; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1033; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1034; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1035; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1036; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1100; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1101; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1102; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1103; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1150; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1151; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1152; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1153; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1200; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1201; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx1250; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx908; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx90a; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx942; sys_platform == 'linux'",
+    "rocm-sdk-device-gfx950; sys_platform == 'linux'",
+]
 lq = ["numba==0.68.1"]
 slides = ["python-pptx>=1.0"]
 
@@ -23,13 +58,60 @@ dev = [
 pythonpath = ["."]
 testpaths = ["tests"]
 
-# CUDA wheels on Windows and Linux; native PyPI wheels on macOS.
-# NVIDIA lock workflow. For hardware-selected CUDA/ROCm/CPU wheels use scripts/run.py.
-# CLI execution defaults to --auto; direct Python API calls default to CPU.
+[tool.uv]
+conflicts = [[{ extra = "cpu" }, { extra = "cu132" }, { extra = "rocm" }]]
+
 [[tool.uv.index]]
-name = "pytorch-cuda"
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
 url = "https://download.pytorch.org/whl/cu132"
 explicit = true
 
+[[tool.uv.index]]
+name = "pytorch-rocm"
+url = "https://download.pytorch.org/whl/rocm7.14"
+explicit = true
+
+# macOS always uses PyPI wheels; ROCm wheels exist only for Linux.
 [tool.uv.sources]
-torch = [{ index = "pytorch-cuda", marker = "sys_platform == 'linux' or sys_platform == 'win32'" }]
+torch = [
+    { index = "pytorch-cpu", extra = "cpu", marker = "sys_platform != 'darwin'" },
+    { index = "pytorch-cu132", extra = "cu132", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
+    { index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" },
+]
+# ROCm torch wheels depend on AMD SDK packages that exist only on the PyTorch index
+# (PyPI has an unrelated "rocm"). uv routes only direct dependencies, so the rocm
+# extra lists them. 
+rocm = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-core = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-libraries = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+triton-rocm = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1010 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1011 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1012 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1030 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1031 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1032 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1033 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1034 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1035 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1036 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1100 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1101 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1102 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1103 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1150 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1151 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1152 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1153 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1200 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1201 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx1250 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx908 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx90a = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx942 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]
+rocm-sdk-device-gfx950 = [{ index = "pytorch-rocm", extra = "rocm", marker = "sys_platform == 'linux'" }]

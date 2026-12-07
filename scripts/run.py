@@ -1,8 +1,9 @@
 """Hardware-aware launcher: python scripts/run.py devices (or any main.py command).
 
-Uses a separate environment so uv sync's NVIDIA lock cannot replace AMD PyTorch.
-Pass --refresh-env to reinstall dependencies, or --torch-backend cpu/rocmX.Y/cuXYZ
-when an explicit backend is needed. No training starts for the devices command.
+Detects NVIDIA (nvidia-smi) or AMD (rocminfo / amd-smi / /dev/kfd), otherwise CPU,
+and runs main.py through uv with the matching PyTorch extra from uv.lock, so no
+CUDA or ROCm packages for absent hardware are downloaded. Override with
+--torch-backend cpu|cu132|rocm or RL_TORCH_BACKEND. No training starts for devices.
 """
 from __future__ import annotations
 
@@ -20,13 +21,13 @@ from utils import gpu
 def main(argv=None):
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument('--torch-backend', default=os.environ.get('RL_TORCH_BACKEND', 'auto'))
-    parser.add_argument('--refresh-env', action='store_true')
     options, command = parser.parse_known_args(argv)
     try:
-        python = gpu.environment(ROOT, options.torch_backend, options.refresh_env)
-        return subprocess.run([str(python), str(ROOT / 'main.py'), *(command or ['devices'])],
-                              cwd=ROOT).returncode
-    except (ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
+        backend, launch = gpu.launch_command(ROOT, options.torch_backend, command or ['devices'])
+        source = 'detected' if options.torch_backend == 'auto' else 'requested'
+        print(f'PyTorch backend: {backend} ({source})', file=sys.stderr, flush=True)
+        return subprocess.run(launch, cwd=ROOT).returncode
+    except (ValueError, RuntimeError) as exc:
         print(f'Startup failed: {exc}', file=sys.stderr)
         return 1
 

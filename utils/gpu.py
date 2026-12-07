@@ -2,17 +2,15 @@
 
 This module does not know algorithms, problems, seeds or reports. Callers pass
 whether their workload supports GPUs. The module-header PyTorch import is optional
-so the launcher can bootstrap an environment before PyTorch is installed.
+so the launcher can choose a PyTorch backend before PyTorch is installed.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
-import re
+import platform
 import shutil
-import subprocess
+import sys
 import warnings
 
 try:
@@ -23,39 +21,32 @@ except ModuleNotFoundError as error:
     torch = None  # The bootstrap launcher runs before dependencies are installed.
 
 
-def environment(root, backend, refresh=False):
-    if not re.fullmatch(r'auto|cpu|cu\d+|rocm\d+(?:\.\d+)+', backend):
-        raise ValueError('Backend must be auto, cpu, cuXYZ or rocmX.Y (as supported by uv).')
-    folder = root / '.venv-hardware'
-    python = folder / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
-    stamp = folder / 'setup.json'
-    project = root / 'pyproject.toml'
-    wanted = dict(schema=1, backend=backend,
-                  requirements_sha256=hashlib.sha256(project.read_bytes()).hexdigest())
-    try:
-        ready = json.loads(stamp.read_text()) == wanted
-    except (FileNotFoundError, ValueError):
-        ready = False
-    if python.exists() and ready and not refresh:
-        return python
+BACKENDS = ('cpu', 'cu132', 'rocm')  # PyTorch extras in pyproject.toml
+
+
+def detect_backend():
+    """Pick the PyTorch extra from the installed GPU driver tools, before PyTorch exists."""
+    if sys.platform == 'darwin':
+        return 'cpu'
+    if shutil.which('nvidia-smi'):
+        return 'cu132'
+    rocm_wheels = sys.platform == 'linux' and platform.machine() in ('x86_64', 'AMD64')
+    if rocm_wheels and (shutil.which('rocminfo') or shutil.which('amd-smi') or os.path.exists('/dev/kfd')):
+        return 'rocm'  # PyTorch ROCm wheels exist only for Linux x86_64
+    return 'cpu'
+
+
+def launch_command(root, backend, args):
+    """uv run syncs .venv to uv.lock with exactly this backend (plus Numba), then runs main.py."""
+    if backend == 'auto':
+        backend = detect_backend()
+    if backend not in BACKENDS:
+        raise ValueError(f'Backend must be auto or one of {BACKENDS}.')
     uv = shutil.which('uv')
     if uv is None:
         raise RuntimeError('Install uv first: https://docs.astral.sh/uv/getting-started/installation/')
-    if not python.exists():
-        subprocess.run([uv, 'venv', '--python', '3.12', str(folder)], cwd=root, check=True)
-    # Invalidate the stamp before installation, so interrupted setup is retried.
-    stamp.unlink(missing_ok=True)
-    command = [uv, 'pip', 'install', '--python', str(python), '-r', str(project),
-               '--extra', 'lq', '--torch-backend', backend]
-    if refresh or not ready:
-        command += ['--reinstall-package', 'torch']
-    print(f'Setting up {folder.name}: PyTorch backend {backend}.', flush=True)
-    subprocess.run(command, cwd=root, check=True)
-    frozen = subprocess.run([uv, 'pip', 'freeze', '--python', str(python)],
-                            cwd=root, check=True, text=True, capture_output=True)
-    (folder / 'requirements-resolved.txt').write_text(frozen.stdout)
-    stamp.write_text(json.dumps(wanted, indent=2))
-    return python
+    return backend, [uv, 'run', '--extra', backend, '--extra', 'lq',
+                     'python', str(root / 'main.py'), *args]
 
 
 def torch_backend():
@@ -128,7 +119,7 @@ def select_devices(request, *, supports_gpu=True, label='algorithm'):
                           RuntimeWarning, stacklevel=2)
     if not devices and (request == 'gpu' or info['devices']):
         warnings.warn('No usable NVIDIA/AMD GPU in this PyTorch installation; falling back to CPU. '
-                      'Run python scripts/run.py devices for hardware-aware setup and diagnostics. '
+                      'Run python scripts/run.py devices to install the PyTorch build for this GPU. '
                       'AMD requires a compatible ROCm build and supported GPU/driver.',
                       RuntimeWarning, stacklevel=2)
     return devices or ['cpu']

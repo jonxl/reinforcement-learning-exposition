@@ -28,6 +28,12 @@ import subprocess
 
 import numpy as np
 
+try:
+    import torch  # noqa: F401  (installed as one hardware extra, not a core dependency)
+except ModuleNotFoundError:
+    raise SystemExit('PyTorch is not installed. Run python scripts/run.py <command> (detects the GPU), '
+                     'or uv run --extra cu132|rocm|cpu --extra lq main.py <command>.')
+
 from algos.families import canonical_algorithms
 from utils import envs, learning_curves, graphs, rollouts, gpu
 from utils.benchmarks import comparison_report, import_published, run_matched, run_suite, suite_report
