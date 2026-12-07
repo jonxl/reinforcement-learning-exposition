@@ -8,9 +8,9 @@ optimizers. Each family lives in one module (``algos.ppo``, ``algos.td_mpc2``,
 
 from abc import ABC, abstractmethod
 
-from algos import monte_carlo, ppo, td3, td_mpc2, sac
+from algos import monte_carlo, ppo, td3, td_mpc2
 
-BACKENDS = {module.__name__: module for module in (monte_carlo, ppo, td3, td_mpc2, sac)}
+BACKENDS = {module.__name__: module for module in (monte_carlo, ppo, td3, td_mpc2)}
 
 
 class Algorithm(ABC):
@@ -138,27 +138,7 @@ class MonteCarlo(Algorithm):
     presets = {'suite': dict(horizon=128), 'matched': {}}
 
 
-class SACLG(Algorithm):
-    family, name, variant, backend = 'sac', 'sac-lg', 'lg', 'algos.sac'
-    config_name, train_name = 'LGConfig', 'train_lg'
-    label, color_slot = 'SAC-LG', 7
-    role = 'Structured SAC-v2: Gaussian actor, twin quadratic soft-Q critics and learned temperature; deterministic physical-cost evaluation.'
-    supported_problems = ('lqr', 'lqr_bounded')
-    problem_description = 'LQR problems'
-    presets = {'matched': {}, 'suite': {}}
-
-
-class SACNN(Algorithm):
-    family, name, variant, backend = 'sac', 'sac-nn', 'nn', 'algos.sac'
-    config_name, train_name = 'NNConfig', 'train_nn'
-    devices = ('cpu', 'cuda')
-    label, color_slot = 'SAC-NN', 8
-    role = ('Neural SAC-v2: squashed state-dependent Gaussian actor, twin 256-256 ReLU '
-            'soft-Q critics and learned temperature; deterministic physical-cost evaluation.')
-    presets = {'matched': {}, 'suite': {}}
-
-
-VARIANTS = {cls.name: cls for cls in (PPONN, PPOLG, TDMPC2LG, TDMPC2NN, TD3LG, TD3NN, MonteCarlo, SACLG, SACNN)}
+VARIANTS = {cls.name: cls for cls in (PPONN, PPOLG, TDMPC2LG, TDMPC2NN, TD3LG, TD3NN, MonteCarlo)}
 ALIASES = {'ppo': 'ppo-nn', 'ppo_linear': 'ppo-lg', 'ppo-lq': 'ppo-lg',
            'tdmpc2_lq': 'td-mpc2-lg', 'td-mpc2-lq': 'td-mpc2-lg'}
 

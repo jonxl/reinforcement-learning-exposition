@@ -68,7 +68,7 @@ def test_td3_lg_run_saves_metadata(tmp_path):
     assert np.all(np.isfinite(arrays['gaps']))
 
 
-@pytest.mark.parametrize('family', ['ppo', 'td3', 'td-mpc2', 'sac'])
+@pytest.mark.parametrize('family', ['ppo', 'td3', 'td-mpc2'])
 def test_variants_share_family_module_and_matched_configuration(family):
     lg, nn = (rollouts.get_algo(f'{family}-{variant}') for variant in ('lg', 'nn'))
     assert lg.backend == nn.backend

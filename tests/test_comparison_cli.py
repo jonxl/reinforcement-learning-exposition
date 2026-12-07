@@ -65,7 +65,7 @@ def test_interrupted_preparation_can_resume(tmp_path, monkeypatch):
     assert len(json.loads((root/'nlqr/problems.json').read_text())['cases']) == 10
 
 
-@pytest.mark.parametrize('algo', ['td3-nn', 'td-mpc2-nn', 'sac-nn'])
+@pytest.mark.parametrize('algo', ['td3-nn', 'td-mpc2-nn'])
 def test_single_algorithm_nonlinear_start_and_resume(tmp_path, monkeypatch, algo):
     root = tmp_path/algo
     calls, reports = [], []

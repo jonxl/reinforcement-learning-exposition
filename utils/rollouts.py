@@ -169,7 +169,7 @@ def _run_chunk(algo_name: str, problem_name: str, gamma: float, problem_params: 
         result = algo.train(problem,chunk,cfg)
         result.update(audit.export(result))
         result.setdefault("precision", "float64")
-        result['torch_adam_backend'] = ('eager_windows' if os.name == 'nt' else 'compiled') if algo.variant == 'nn' or algo.family == 'sac' else 'not_used'
+        result['torch_adam_backend'] = ('eager_windows' if os.name == 'nt' else 'compiled') if algo.variant == 'nn' else 'not_used'
     return result
 
 

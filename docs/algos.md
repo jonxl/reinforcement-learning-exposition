@@ -1,17 +1,11 @@
 # Algorithm settings
 
-`sac-nn` supports LQR and NLQR; see [Neural SAC](sac-nn.md).
-`sac-lg` additionally supports unbounded and bounded LQR through the same runner.
-See [Structured SAC for LQR](sac-lqr.md) for its actor/critic representations,
-entropy objective, declared defaults and evaluation convention. The historical
-seven-variant configurations below are unchanged; SAC must be selected explicitly.
-
 [README](../README.md) · [Running experiments](usage.md) · [Reading the graphs](reading-the-graphs.md) · [Creating reports](reports.md)
 
 This reference describes the current implementations and default settings. Values
 in a saved run's `meta.json` are authoritative for that run: explicit overrides,
 experiment budgets and historical implementations can differ from these defaults.
-The original seven variants and the two SAC representations are listed below. Historical reproduction entry
+The seven registered variants are listed below. Historical reproduction entry
 points are described separately at the end.
 
 ## Representations and network counts
@@ -23,8 +17,6 @@ policies. `S` is the observation dimension and `A` is the action dimension.
 
 | Algorithm | Actor / policy | Critics | Target copies | Other learned components |
 | --- | --- | --- | --- | --- |
-| `sac-nn` | 1 neural squashed Gaussian actor | 2 neural soft-Q critics | 2 Q critics | Learned log temperature; state-dependent mean and log standard deviation |
-| `sac-lg` | 1 linear-Gaussian actor | 2 quadratic-feature soft-Q critics | 2 Q critics | Learned log temperature; state-independent log standard deviation |
 | `monte_carlo` | Epsilon-greedy table policy; no actor network | One tabular Q function; no critic network | None | State-action visit counts |
 | `ppo-nn` | 1 neural Gaussian actor | 1 neural state-value critic | None | State-independent log standard deviation, one per action coordinate |
 | `ppo-lg` | 1 linear-Gaussian actor | 1 quadratic-feature state-value critic | None | State-independent log standard deviation |
@@ -36,7 +28,7 @@ policies. `S` is the observation dimension and `A` is the action dimension.
 TD-MPC2 deploys a receding-horizon sampling planner. Its actor supplies proposals
 and bootstrap actions; evaluating that actor alone would evaluate a different
 controller. The `-lg` variants have no hidden neural layers. TD3-LG is deterministic
-despite the registry suffix; PPO-LG, SAC-LG and the TD-MPC2-LG prior are Gaussian.
+despite the registry suffix; only PPO-LG and the TD-MPC2-LG prior are Gaussian.
 
 ## Neural architectures
 

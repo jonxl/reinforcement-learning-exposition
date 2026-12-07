@@ -34,7 +34,7 @@ matplotlib.use("Agg")
 
 
 # categorical slots in fixed order (validated light palette); algorithms are pinned to slots by name
-SLOTS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948", "#8c564b"]
+SLOTS = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#6250d6", "#e34948"]
 ALGO_SLOT = {name: cls.color_slot for name, cls in VARIANTS.items()}
 LABELS = {name: cls.label for name, cls in VARIANTS.items()}
 # Historical report identifiers are not runnable algorithms.
