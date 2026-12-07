@@ -64,6 +64,11 @@ Compilation requires `latexmk` and a LaTeX installation; the PDF appears beside
 `benchmark.tex`. See [running experiments](docs/usage.md) for the nonlinear suite
 and [creating reports](docs/reports.md) for the complete reporting workflow.
 
+Current neural runs use `paper-v2`: PPO separates rollout collection from episode
+resets; TD3 uses unscaled paper noise magnitudes; TD3 and TD-MPC2 use bounded
+controller actions. Start a fresh output directory after this protocol change.
+See [algorithm settings](docs/algos.md) for bounds and benchmark choices.
+
 ## Run the nonlinear benchmark
 
 The NLQR suite tests learning beyond linear dynamics while retaining an exact
@@ -120,6 +125,9 @@ algorithms on bounded LQR, and Monte Carlo plus the three neural algorithms on t
 NLQR problems. A shared queue schedules batches subject to memory availability.
 Resume reuses completed compatible seed batches; interrupted batches restart.
 See [saved results and reruns](docs/usage.md#saved-results-and-reruns).
+Use `compare-all --groups nlqr --algos td3-nn` (or `td-mpc2-nn`) for a fresh
+single-algorithm shared queue across all ten nonlinear problems, and
+`resume ROOT --algos ppo-nn` to finish only PPO. See that guide for full commands.
 
 ## Guides
 

@@ -194,3 +194,27 @@ def test_tex_report_compiles_to_pdf(tmp_path):
         r'\documentclass{article}\begin{document}Report test.\end{document}')
     target = compile_report(tmp_path)
     assert target.read_bytes().startswith(b'%PDF')
+
+
+def test_selected_report_does_not_load_other_algorithms(tmp_path, monkeypatch):
+    from utils import benchmarks
+    root = tmp_path/'nlqr'
+    root.mkdir()
+    source = root/'problems.json'
+    source.write_text(json.dumps(dict(algorithms=['ppo-nn', 'td3-nn'], cases=[dict(id='case')])))
+    original = source.read_bytes()
+    loaded = []
+    def load(path):
+        loaded.append(path.name)
+        return {}, {'algo': path.name}
+    def render(runs, out, identity):
+        out.mkdir(parents=True)
+        (out/'report.tex').write_text(identity)
+        return dict(problem_id=identity, problem='test')
+    monkeypatch.setattr(benchmarks.rollouts, 'load', load)
+    monkeypatch.setattr(benchmarks.rollouts, 'to_curves', lambda *args: None)
+    monkeypatch.setattr(benchmarks, 'problem_report', render)
+    monkeypatch.setattr(benchmarks, 'compile_report', lambda out: None)
+    benchmarks.comparison_report([root], tmp_path/'report', algorithms=['ppo-nn'])
+    assert loaded == ['ppo-nn']
+    assert source.read_bytes() == original

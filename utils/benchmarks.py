@@ -559,11 +559,16 @@ def suite_overview(reports, out):
     return figures
 
 
-def suite_report(root, out=None, grouped=False):
+def suite_report(root, out=None, grouped=False, algorithms=None):
     """Render every fixed instance in a saved suite, with its declared algorithms."""
     root = Path(root)
     out = Path(out) if out else root/'benchmark_report'
     manifest = json.loads((root/'problems.json').read_text())
+    if algorithms is not None:
+        selected = list(canonical_algorithms(algorithms))
+        if set(selected) - set(manifest['algorithms']):
+            raise ValueError('Report algorithms must exist in the saved suite')
+        manifest['algorithms'] = selected
     out.mkdir(parents=True, exist_ok=True)
     reports = []
     for case in manifest['cases']:
@@ -605,7 +610,7 @@ def suite_report(root, out=None, grouped=False):
     return out
 
 
-def comparison_report(roots, out):
+def comparison_report(roots, out, algorithms=None):
     """Rebuild LG, NN and combined views, then bind them into one final report."""
     out = Path(out)
     roots = [Path(root) for root in roots]
@@ -613,7 +618,8 @@ def comparison_report(roots, out):
         raise ValueError('Comparison source directories must have distinct names')
     sections, links, sources = [], [], []
     for root in roots:
-        destination = suite_report(root, out/root.name, grouped=True)
+        destination = suite_report(root, out/root.name, grouped=True,
+                                   **({'algorithms': algorithms} if algorithms is not None else {}))
         info = json.loads((destination/'manifest.json').read_text())
         sections.append(r'\part{'+tex_escape(root.name)+'}')
         if info.get('overview_figures'):

@@ -101,7 +101,8 @@ def test_ppo_final_partial_rollout_obeys_exact_interaction_budget():
     assert out['training_reward_count'][0].tolist() == [0,8,3]
 
 
-def test_resume_rejects_results_without_corrected_implementation_version(tmp_path):
+@pytest.mark.parametrize('saved_version', [None, 'paper-v1'])
+def test_resume_rejects_results_without_corrected_implementation_version(tmp_path, saved_version):
     import json
     from utils import rollouts
     config = dict(hidden_size=8,horizon=4,minibatch_size=2,epochs=1,
@@ -110,7 +111,10 @@ def test_resume_rejects_results_without_corrected_implementation_version(tmp_pat
                           overrides=config, out_dir=tmp_path/'run')
     path = folder/'meta.json'
     metadata = json.loads(path.read_text())
-    metadata['config'].pop('implementation_version')
+    if saved_version is None:
+        metadata['config'].pop('implementation_version')
+    else:
+        metadata['config']['implementation_version'] = saved_version
     path.write_text(json.dumps(metadata))
     original = (folder/'arrays.npz').read_bytes()
     with pytest.raises(ValueError, match='training configuration'):

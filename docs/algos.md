@@ -38,7 +38,7 @@ Arrows include input and output dimensions. Hidden layers exclude the output.
 | --- | --- | --- |
 | PPO-NN actor mean | `S → 64 → 64 → A` | tanh hidden layers, linear mean output |
 | PPO-NN value critic | `S → 64 → 64 → 1` | tanh hidden layers, linear output |
-| TD3-NN actor | `S → 400 → 300 → A` | ReLU hidden layers; scaled tanh output on bounded tasks |
+| TD3-NN actor | `S → 400 → 300 → A` | ReLU hidden layers; scaled tanh output on every task |
 | Each TD3-NN critic | `(S+A) → 400`; concatenate action again; `(400+A) → 300 → 1` | ReLU hidden layers, linear output |
 | TD-MPC2-NN encoder | `S → 256 → 512` | LayerNorm + Mish, then LayerNorm + SimNorm |
 | TD-MPC2-NN dynamics | `(512+A) → 512 → 512 → 512` | LayerNorm + Mish hidden layers; LayerNorm + SimNorm output |
@@ -94,7 +94,7 @@ selection. A `null` TD-MPC2-NN `warmup` selects the heuristic described below.
 | `init_std` | `0.5` | `0.5` |
 | `total_steps` | `1000000` | `1000000` |
 | `n_checkpoints` | `20` | `20` |
-| `implementation_version` | `paper-v1` | — |
+| `implementation_version` | `paper-v2` | — |
 | `device` | `cpu` | — |
 | `precision` | `auto` | — |
 | `hidden_size` | `64` | — |
@@ -102,6 +102,7 @@ selection. A `null` TD-MPC2-NN `warmup` selects the heuristic described below.
 | `actor_out_gain` | `0.01` | — |
 | `horizon` | `2048` | `250` |
 | `n_envs` | `1` | `8` |
+| `episode_length` | `500` | — |
 | `minibatch_size` | `64` | — |
 | `eval_horizon` | `5000` | `5000` |
 | `n_minibatches` | — | `4` |
@@ -111,7 +112,7 @@ selection. A `null` TD-MPC2-NN `warmup` selects the heuristic described below.
 
 | Field | `td3-nn` | `td3-lg` |
 | --- | --- | --- |
-| `implementation_version` | `paper-v1` | — |
+| `implementation_version` | `paper-v2` | — |
 | `device` | `cpu` | — |
 | `precision` | `float64` | — |
 | `hidden_sizes` | `(400, 300)` | — |
@@ -127,7 +128,7 @@ selection. A `null` TD-MPC2-NN `warmup` selects the heuristic described below.
 | `noise_clip` | `0.5` | `0.5` |
 | `policy_delay` | `2` | `2` |
 | `update_every` | `1` | `1` |
-| `action_scale` | `2.0` | `2.0` |
+| `action_scale` | `1.0` | `2.0` |
 | `total_steps` | `1000000` | `1000000` |
 | `n_checkpoints` | `20` | `20` |
 | `eval_horizon` | `5000` | `5000` |
@@ -148,7 +149,8 @@ selection. A `null` TD-MPC2-NN `warmup` selects the heuristic described below.
 | `encoder_lr` | `0.0001` | — |
 | `log_std_min` | `-10.0` | — |
 | `log_std_max` | `2.0` | — |
-| `implementation_version` | `paper-v1` | — |
+| `implementation_version` | `paper-v2` | — |
+| `action_scale` | `1.0` | — |
 | `num_critics` | `5` | — |
 | `num_bins` | `101` | — |
 | `value_limit` | `10.0` | — |
@@ -210,15 +212,19 @@ selection. A `null` TD-MPC2-NN `warmup` selects the heuristic described below.
 | Target update | None | Every 2 critic updates; `target ← (1−tau) target + tau online` | Every model update, same Polyak convention | Every model update, same Polyak convention |
 | Terminal planner value | Not applicable | Not applicable | Mean of 2 randomly sampled online critics | Mean of both online critics |
 
-Adam uses betas `(0.9, 0.999)`. PPO normalizes minibatch advantages. TD3 noise
-standard deviations and clipping thresholds are multiplied by the physical action
-bound, or `action_scale` on unbounded tasks. Its NN warm-up of 10,000 follows the
-paper's fixed-length-task setting; the paper uses 1,000 on other task types.
+Adam uses betas `(0.9, 0.999)`. PPO normalizes minibatch advantages. PPO-NN
+carries environment state across rollout boundaries. Its separate 500-step
+benchmark episode limit bootstraps from the pre-reset state and stops GAE from
+propagating across the reset. PPO-LG retains its existing rollout/reset protocol.
+
+TD3-NN noise uses physical action units: exploration std `0.1`, target smoothing
+std `0.2`, and smoothing clip `0.5`, without multiplying by the action bound.
+TD3-LG retains its original bound-scaled noise. Neural TD3's warm-up of 10,000
+follows the paper's fixed-length-task setting; the paper uses 1,000 on other tasks.
 
 TD-MPC2-NN uses 101 two-hot symlog bins over `[-10,10]`. The policy's log standard
-deviation is mapped with tanh to `[-10,2]`. Bounded tasks use normalized `[-1,1]`
-actions internally and scale to physical bounds at the environment boundary.
-Unbounded tasks retain unsquashed physical actions. Planner iterations are
+deviation is mapped with tanh to `[-10,2]`. All tasks use tanh-squashed priors and normalized `[-1,1]`
+planner actions internally, scaled to physical bounds at the environment boundary. Planner iterations are
 `iterations + 2` when `A >= 20`, otherwise `iterations`.
 
 With `warmup=null`, TD-MPC2-NN collects `max(5 * episode_length, 1000)` seed
@@ -280,7 +286,12 @@ reports `1 - J*/J`; reference solutions are not supplied to learning. Environmen
 simulation and costs remain float64. Each seed owns independent model parameters,
 random streams and optimizer state, regardless of execution batching.
 
-The neural configurations carry `implementation_version="paper-v1"`. Resume
+TD3-NN and TD-MPC2-NN use the problem's action bound when supplied, or their
+`action_scale=1.0` controller bound otherwise. This limits the policy class on
+unbounded problems; it does not change the plant or the exact reference optimum.
+A zero gap is not guaranteed to be attainable by the restricted controller.
+
+The neural configurations carry `implementation_version="paper-v2"`. Resume
 requires matching saved configurations and seed identities; older results lacking
 this version cannot be silently merged into corrected runs. Architecture overrides
 remain supported for explicit ablations and are recorded in metadata. Rebuilding
@@ -297,9 +308,8 @@ reports does not change the implementation that produced their arrays.
 | Monte Carlo | First-visit, epsilon-greedy control following Sutton & Barto §5.4, with project-specific grids. |
 
 The experiments use this project's LQR/NLQR environments and supplied discounts.
-TD-MPC2 learns costs with sign-consistent pessimistic targets. Unbounded tasks
-retain unbounded action parameterizations; bounded tasks respect physical action
-limits. Initializations or other choices unspecified by a paper remain explicit
+TD-MPC2 learns costs with sign-consistent pessimistic targets. Neural TD3 and TD-MPC2 use bounded controller actions on every task.
+The structured variants retain their original action parameterizations. Initializations or other choices unspecified by a paper remain explicit
 project settings. These are algorithm benchmarks on custom tasks, not bit-for-bit
 reproductions of the original papers' experiments.
 

@@ -99,7 +99,7 @@ def test_bounded_actor_stays_inside_and_keeps_its_gradient():
     torch.testing.assert_close(u, 2.0 * torch.tanh(raw))
     grads = torch.autograd.grad(u.sum(), actor)
     assert all(torch.isfinite(g).all() for g in grads) and sum(g.abs().sum() for g in grads) > 0
-    torch.testing.assert_close(td3.actor_forward(actor, x, None), raw)  # no bound: no squashing
+    torch.testing.assert_close(td3.actor_forward(actor, x, None), raw.tanh())  # default normalized controller bound
 
 
 def test_runs_are_independent_of_the_seed_batch():
@@ -123,7 +123,7 @@ def test_short_training_run(name):
     assert r['critic_updates'] == SMALL['total_steps'] - SMALL['warmup']
     assert r['actor_updates'] == r['critic_updates'] // cfg.policy_delay
     assert not r['diverged'].any()
-    assert r['action_bound'] == getattr(problem, 'action_bound', None)
+    assert r['action_bound'] == getattr(problem, 'action_bound', cfg.action_scale)
 
 
 def test_target_networks_follow_polyak_averaging(monkeypatch):

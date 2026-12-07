@@ -51,13 +51,16 @@ class PPOConfig:
 # ================================================================================================
 
 
-def gae(rewards: np.ndarray, values: np.ndarray, gamma: float, lam: float) -> tuple[np.ndarray, np.ndarray]:
+def gae(rewards: np.ndarray, values: np.ndarray, gamma: float, lam: float,
+        continuation=None, next_values=None) -> tuple[np.ndarray, np.ndarray]:
     """Advantages and return targets. rewards (T, ...), values (T + 1, ...) incl. the bootstrap V(x_T)."""
-    deltas = rewards + gamma * values[1:] - values[:-1]
+    # Time limits bootstrap from the final pre-reset observation, but advantages
+    # must not propagate into the next episode. Legacy callers have no boundaries.
+    deltas = rewards + gamma * (values[1:] if next_values is None else next_values) - values[:-1]
     adv = np.empty_like(deltas)
     acc = np.zeros(deltas.shape[1:])
     for t in range(deltas.shape[0] - 1, -1, -1):
-        acc = deltas[t] + gamma * lam * acc
+        acc = deltas[t] + gamma * lam * acc * (1 if continuation is None else continuation[t])
         adv[t] = acc
     return adv, adv + values[:-1]
 
@@ -275,6 +278,12 @@ def _train(problem, seeds, cfg, component, *, action_bound=None, evaluator=None,
     alive = np.ones(M, dtype=bool)
 
     neural = component is NeuralActorCritic
+    separate_episodes = neural and cfg.implementation_version == 'paper-v2'
+    if separate_episodes and (cfg.episode_length is None or cfg.episode_length < 1):
+        raise ValueError('Neural PPO episode_length must be positive')
+    episode_step = 0
+    if separate_episodes:
+        x = env.reset().reshape(M, E, n)
     full_N = N
     if neural and cfg.total_steps % E:
         raise ValueError('Neural PPO total_steps must be divisible by n_envs')
@@ -317,17 +326,30 @@ def _train(problem, seeds, cfg, component, *, action_bound=None, evaluator=None,
         U = np.empty((T, M, E, m))
         Rw = np.empty((T, M, E))
         sigma = model.sigma()[:, None, :]
-        x = env.reset().reshape(M, E, n)
+        if separate_episodes:
+            next_X = np.empty_like(X[:-1])
+            continuation = np.ones((T, 1, 1))
+        else:
+            x = env.reset().reshape(M, E, n)
         for t in range(T):
             X[t] = x
             U[t] = model.mean(x) + sigma * noise[t]
             applied = U[t] if action_bound is None else np.clip(U[t], -action_bound, action_bound)
             obs, r = env.step(applied.reshape(M * E, m))
             x, Rw[t] = obs.reshape(M, E, n), r.reshape(M, E)
+            if separate_episodes:
+                next_X[t] = x
+                episode_step += 1
+                if episode_step == cfg.episode_length:
+                    continuation[t] = 0.
+                    x = env.reset().reshape(M, E, n)
+                    episode_step = 0
         X[T] = x
         logp_old = (-0.5 * noise**2 - model.log_sigma()[None, :, None, :] - 0.5 * LOG_2PI).sum(axis=-1)
 
         bad = ~np.isfinite(X).all(axis=(0, 2, 3)) | (np.abs(X).max(axis=(0, 2, 3)) > envs.BLOWUP)
+        if separate_episodes:
+            bad |= ~np.isfinite(next_X).all(axis=(0, 2, 3)) | (np.abs(next_X).max(axis=(0, 2, 3)) > envs.BLOWUP)
         telemetry.failure(step_at(it),bad,'nonfinite_or_blowup_rollout')
         alive &= ~bad
         rewards.add(Rw, failed=~alive)
@@ -339,7 +361,11 @@ def _train(problem, seeds, cfg, component, *, action_bound=None, evaluator=None,
 
         # 2. advantages and return targets
         V = model.values(X)
-        adv, ret = gae(Rw, V, gamma, cfg.gae_lambda)
+        if separate_episodes:
+            next_X[:, ~alive] = 0.
+            adv, ret = gae(Rw, V, gamma, cfg.gae_lambda, continuation, model.values(next_X))
+        else:
+            adv, ret = gae(Rw, V, gamma, cfg.gae_lambda)
 
         flat = lambda a: np.moveaxis(a, 1, 0).reshape(M, N, *a.shape[3:])
         data = model.prepare({"x": flat(X[:-1]), "u": flat(U), "logp_old": flat(logp_old),
@@ -402,7 +428,7 @@ class NNConfig(PPOConfig):
     of Table 3 is the problem's, not set here.
     """
 
-    implementation_version: str = "paper-v1"
+    implementation_version: str = "paper-v2"
     device: str = "cpu"
     precision: str = "auto"  # [ours] network dtype: auto = float32 on CUDA, float64 on CPU
     hidden_size: int = 64  # [paper] "two hidden layers of 64 units, and tanh nonlinearities"
@@ -410,6 +436,7 @@ class NNConfig(PPOConfig):
     actor_out_gain: float = 0.01  # [ours] small output layer: the untrained policy acts close to zero
     horizon: int = 2048  # [paper] T, steps each actor collects per update; gamma^2048 ~ 1e-9
     n_envs: int = 1  # [ours] number of actors N; Table 3 does not state it, one actor gives T samples
+    episode_length: int | None = 500  # [ours] benchmark time limit, independent of rollout length
     minibatch_size: int = 64  # [paper] M; 2048 / 64 = 32 minibatches per epoch
     eval_horizon: int = envs.EVAL_HORIZON  # [ours] length of the deterministic scoring rollout
 

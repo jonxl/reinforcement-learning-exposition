@@ -447,7 +447,7 @@ DTYPE = networks.DTYPE
 
 @dataclass
 class NNConfig:
-    implementation_version: str = "paper-v1"
+    implementation_version: str = "paper-v2"
     device: str = "cpu"
     precision: str = "float64"  # Preserve existing experiments; float32/auto are explicit choices.
     """[paper] = Fujimoto et al. (2018); [ppo-nn] = as ``algos.ppo`` where the paper is silent;
@@ -461,12 +461,12 @@ class NNConfig:
     tau: float = 0.005  # [paper] Polyak rate
     warmup: int = 10000  # [paper] fixed-length tasks; paper uses 1000 for other tasks
     episode_length: int = 500  # [shared] a time limit, bootstrapped
-    exploration_noise: float = 0.1  # [paper] std of the Gaussian action noise, times b
-    policy_noise: float = 0.2  # [paper] std of the target smoothing noise, times b
-    noise_clip: float = 0.5  # [paper] smoothing noise clipped to +-(noise_clip * b)
+    exploration_noise: float = 0.1  # [paper] std of Gaussian action noise in physical action units
+    policy_noise: float = 0.2  # [paper] std of target smoothing noise in physical action units
+    noise_clip: float = 0.5  # [paper] smoothing noise clipped to +/-noise_clip
     policy_delay: int = 2  # [paper] critic updates per actor and target update
     update_every: int = 1  # [paper] environment steps per critic update
-    action_scale: float = 2.0  # [ours] b for the noise and warm-up on problems without an action bound
+    action_scale: float = 1.0  # [ours] controller action bound when the task supplies none
     total_steps: int = 1_000_000  # environment steps per seed
     n_checkpoints: int = 20
     eval_horizon: int = envs.EVAL_HORIZON
@@ -520,9 +520,9 @@ def actor_raw(actor: networks.Params, x: torch.Tensor) -> torch.Tensor:
 
 
 def actor_forward(actor: networks.Params, x: torch.Tensor, bound: float | None) -> torch.Tensor:
-    """mu_theta(x) of the M actors: x (M, B, n) -> (M, B, m), inside (-b, b) when there is a bound."""
+    """Batched tanh actor; a missing bound means normalized actions in (-1, 1)."""
     f = actor_raw(actor, x)
-    return f if bound is None else bound * torch.tanh(f)
+    return (1.0 if bound is None else bound) * torch.tanh(f)
 
 
 def critic_forward(critics: networks.Params, x: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
@@ -576,9 +576,10 @@ def train_nn(problem: envs.Problem, seeds: np.ndarray, cfg: NNConfig) -> dict:
     dtype = networks.resolve_dtype(cfg.device,cfg.precision)
     M, n, m = len(seeds), problem.n_state, problem.n_control
     gamma, B, L, dev = problem.gamma, cfg.batch_size, cfg.episode_length, cfg.device
-    bound = getattr(problem, "action_bound", None)
-    scale = cfg.action_scale if bound is None else bound
-    explore_std, smooth_std, smooth_clip = (s * scale for s in (cfg.exploration_noise, cfg.policy_noise, cfg.noise_clip))
+    bound = getattr(problem, "action_bound", cfg.action_scale)
+    scale = bound
+    # Paper noise magnitudes are in action units, independent of the action bound.
+    explore_std, smooth_std, smooth_clip = cfg.exploration_noise, cfg.policy_noise, cfg.noise_clip
     streams = [np.random.SeedSequence(int(s)).spawn(3) for s in seeds]
     init_rngs, collect_rngs, replay_rngs = ([np.random.default_rng(ss[k]) for ss in streams] for k in range(3))
 

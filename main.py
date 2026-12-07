@@ -122,8 +122,9 @@ def cmd_run(args: argparse.Namespace) -> None:
 def cmd_report(args: argparse.Namespace) -> None:
     if len(args.runs) == 1:
         root = Path(args.runs[0])
-        if (root/'lqr/problems.json').is_file() and (root/'nlqr/problems.json').is_file():
-            comparison_report([root/'lqr', root/'nlqr'], args.out or root/'report')
+        suites = [root/group for group in ('lqr','nlqr') if (root/group/'problems.json').is_file()]
+        if suites and ((root/'comparison.json').is_file() or len(suites) == 2):
+            comparison_report(suites, args.out or root/'report')
             return
     if args.grouped:
         if not all((Path(root)/'problems.json').exists() for root in args.runs):
@@ -208,7 +209,8 @@ def cmd_continue_comparison(args):
 def cmd_comparison(args):
     comparison(args.root, resume=args.command == 'resume', device=args.device,
                seed_batch_size=args.seed_batch_size, workers_per_gpu=args.workers_per_gpu,
-               cpu_workers=args.cpu_workers)
+               cpu_workers=args.cpu_workers, algorithms=args.algos, groups=args.groups,
+               saved_config=args.saved_config)
 
 
 def cmd_inspect(args):
@@ -260,6 +262,12 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument('root', help='comparison output directory')
         add_device_args(p, seed_batch_help='independent seeds per problem/algorithm batch (default: 32)')
         p.add_argument('--cpu-workers', type=int, default=4)
+        p.add_argument('--algos', nargs='+', choices=sorted(rollouts.ALGO_CHOICES),
+                       help='run only these algorithms; resume preserves saved data for other algorithms')
+        p.add_argument('--groups', nargs='+', choices=['lqr', 'nlqr'],
+                       help='select problem groups; nlqr queues all ten nonlinear problems')
+        p.add_argument('--saved-config', action='store_true',
+                       help='resume PPO-NN using the consistent configuration stored in its completed batches')
         p.set_defaults(func=cmd_comparison, workers_per_gpu=10, seed_batch_size=32)
     p = sub.add_parser('inspect', help='show saved comparison progress without training')
     p.add_argument('root')

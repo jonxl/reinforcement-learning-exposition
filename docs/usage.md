@@ -142,12 +142,12 @@ parameters and exact references.
 | `ppo-lg` | Linear-Gaussian actor and quadratic-feature critic | Yes | Yes |
 | `td-mpc2-nn` | Neural encoder, dynamics, cost model, actor prior, and distributional critics | Yes | Yes |
 | `td3-lg` | Deterministic linear actor and twin quadratic-feature critics (TD3) | Yes | Yes |
-| `td3-nn` | Deterministic neural actor (`b·tanh` when bounded) and twin neural critics, the paper's 400-300 ReLU networks (TD3) | Yes | Yes |
+| `td3-nn` | Deterministic neural actor (`b·tanh`) and twin neural critics, the paper's 400-300 ReLU networks (TD3) | Yes | Yes |
 | `td-mpc2-lg` | Vector linear dynamics, quadratic cost/twin critics and a linear-Gaussian prior | Yes | Yes |
 
 The TD-MPC2 variants are project adaptations, not exact upstream reproductions.
-The neural variant uses the problem's discount and imposes no artificial action
-bounds on unbounded nonlinear problems. The registered structured variant supports vector LQR/NLQR; the historical
+The neural variant uses the problem's discount and bounded actions: the supplied
+physical bound, or a controller bound of 1 on unbounded nonlinear problems. The registered structured variant supports vector LQR/NLQR; the historical
 `train_lg_scalar` reproduction entry point is restricted to `lqr_bounded`.
 Monte Carlo requires scalar actions. PPO variants differ in critic and implementation as well as actor.
 
@@ -304,6 +304,35 @@ python scripts/run.py inspect results/full_comparison
 python scripts/run.py resume results/full_comparison --seed-batch-size 8 --max-gpu-batches 2
 ```
 
+To split the comparison across machines, use the same code revision on each:
+
+```sh
+# Resume only neural PPO in the existing continuation directory.
+uv run main.py resume results/full_comparison_continued --algos ppo-nn --saved-config --gpu --seed-batch-size 32 --workers-per-gpu 10 --cpu-workers 4
+# Fresh TD3 and TD-MPC2 runs, one command per colleague.
+uv run main.py compare-all results/td3_nlqr --groups nlqr --algos td3-nn --gpu --seed-batch-size 32 --workers-per-gpu 10 --cpu-workers 4
+uv run main.py compare-all results/tdmpc2_nlqr --groups nlqr --algos td-mpc2-nn --gpu --seed-batch-size 32 --workers-per-gpu 10 --cpu-workers 4
+```
+
+Each fresh nonlinear comparison generates the same ten problems (generator seed
+0). All selected problems feed the existing shared queue; memory checks limit
+active batches below the requested per-GPU ceiling when necessary. Ten active
+batches does not guarantee ten distinct problems running simultaneously. Reduce
+`--seed-batch-size` if batches are too large for the available memory. On resume,
+keep the saved batch size to reuse completed batches.
+
+`--algos` filters training and reporting without changing existing manifests.
+`--groups nlqr` excludes LQR; omit it when resuming PPO on both problem groups.
+New comparisons remember these selections for later `resume` calls. Filtered
+reports are saved under `report/<groups>__<algorithms>/`. Resume reuses complete
+seed batches and restarts partial batches; saved training settings must match
+the current implementation. Older PPO batches from before the paper corrections
+cannot be combined with corrected PPO results. To finish the older experiment,
+`resume ROOT --algos ppo-nn --saved-config` recovers its consistent saved settings
+for every selected problem, including those with no completed batches. This
+explicit legacy continuation preserves the old settings; it does not convert
+them to the paper defaults. Inconsistent saved settings are rejected.
+
 It uses 256 seeds, one million interactions and 100 checkpoint intervals, with
 all seven algorithms on bounded LQR and Monte Carlo/PPO-NN/TD3-NN/TD-MPC2-NN on
 ten NLQR problems. To copy a compatible fixed comparison to a fresh continuation
@@ -313,7 +342,7 @@ saved progress without copying or training.
 Resume reuses completed seed batches, not optimizer/replay snapshots within a
 partly trained seed. Interrupted batches restart. Saved configurations, seed IDs,
 problem parameters and requested budgets must match. Neural configurations include
-`implementation_version="paper-v1"`; old compact runs cannot be silently reused
+`implementation_version="paper-v2"`; old compact runs cannot be silently reused
 as corrected runs. Start a fresh comparison for incompatible settings. Existing
 results remain available for reporting with their original recorded settings.
 

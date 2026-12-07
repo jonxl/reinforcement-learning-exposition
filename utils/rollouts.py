@@ -283,6 +283,9 @@ def run(
                 raise ValueError(f'Resume mismatch: {key}')
         normalized = lambda value: json.loads(json.dumps({k:v for k,v in value.items() if k != 'device'}))
         saved_config = dict(metadata['config'])
+        if algo_name == 'ppo-nn' and cfg.implementation_version in (None, 'paper-v1'):
+            saved_config.setdefault('implementation_version', None)  # Explicit legacy continuation only.
+            saved_config.setdefault('episode_length', None)
         if algo_name == 'td3-nn':
             saved_config.setdefault('precision','float64')  # Historical TD3 hardcoded float64.
         if normalized(saved_config) != normalized(asdict(cfg)):

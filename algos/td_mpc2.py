@@ -157,8 +157,8 @@ class EpisodeReplay:
 # This is a CPU/CUDA benchmark implementation (float64 on CPU, float32 on CUDA by default),
 # with the paper's default 5M architecture and training settings.
 # Benchmark adaptations retain the problem discount and cost
-# minimization. On unbounded tasks proposals are unsquashed (no actuator bound is
-# added to the problem); bounded tasks use a squashed/scaled prior and planner.
+# minimization. Priors and planner proposals use normalized bounded actions,
+# scaled to the task bound or a configurable controller bound on unbounded tasks.
 # Only observations, physical actions and costs enter learning. Exact references
 # are used exclusively for evaluation. Each seed has independent training streams.
 # ================================================================================================
@@ -176,7 +176,8 @@ class NNConfig:
     encoder_lr: float = 1e-4  # Table 8 (released code uses 0.3 * lr).
     log_std_min: float = -10.
     log_std_max: float = 2.
-    implementation_version: str = "paper-v1"
+    implementation_version: str = "paper-v2"
+    action_scale: float = 1.0  # controller bound when the task supplies none
     num_critics: int = 5
     num_bins: int = 101
     value_limit: float = 10.
@@ -223,7 +224,7 @@ class NNConfig:
             raise ValueError('Replay, episodes and warmup must accommodate the planning horizon')
         if not (0 < self.tau <= 1 and 0 < self.rho <= 1 and 0 < self.min_std <= self.max_std):
             raise ValueError('Invalid target update, temporal weight, or proposal standard deviation')
-        if min(self.lr, self.value_limit, self.grad_clip, self.temperature) <= 0:
+        if min(self.lr, self.value_limit, self.grad_clip, self.temperature, self.action_scale) <= 0:
             raise ValueError('Optimizer, value support and temperature must be positive')
         if not 0 <= self.critic_dropout < 1 or self.encoder_lr <= 0 or self.log_std_min >= self.log_std_max:
             raise ValueError('Invalid dropout, encoder learning rate, or policy standard deviation range')
@@ -377,7 +378,7 @@ class NNLearner:
         self.single = np.ndim(seed) == 0
         seeds = [seed] if self.single else list(seed)
         self.count = len(seeds)
-        self.cfg, self.gamma, self.bound, self.n_action = cfg, gamma, bound, n_action
+        self.cfg, self.gamma, self.bound, self.n_action = cfg, gamma, cfg.action_scale if bound is None else bound, n_action
         self.streams = SeedStreams(seeds, ('init', 'collect', 'replay', 'update', 'dropout'))
         self.device = torch.device(cfg.device)
         self.dtype = networks.resolve_dtype(self.device, cfg.precision)
@@ -689,12 +690,12 @@ def train_nn(problem, seeds, cfg):
     result['config'] = asdict(cfg)
     result['precision'] = str(learner.dtype).removeprefix('torch.')
     result['evaluation_protocol'] = dict(planner_streams=list(range(910000, 910000+cfg.eval_streams)),
-        score='gap of mean cost over fixed planner streams', action_bound=getattr(problem, 'action_bound', None),
+        score='gap of mean cost over fixed planner streams', action_bound=learner.bound,
         neural_components=['encoder', 'dynamics', 'cost', 'actor', 'critics'],
         implementation='Paper 5M LayerNorm/Mish architecture; problem discount and cost convention; '
-                       'normalized bounded actions, unsquashed proposals on unbounded tasks',
+                       'normalized bounded actions on every task',
         reference='Hansen et al. 2024, Appendix H; upstream 57158282b46ebc5c329c5be9cfe2b0094126d1ca',
-        action_coordinates='normalized [-1,1]' if learner.bound is not None else 'unbounded physical',
+        action_coordinates='normalized [-1,1]',
         planning_iterations=learner.planning_iterations)
     progress.update(seeds, cfg.total_steps, cfg.total_steps, f'updates {learner.updates.max()}')
     progress.finish(seeds)

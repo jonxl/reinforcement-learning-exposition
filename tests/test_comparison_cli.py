@@ -63,3 +63,74 @@ def test_interrupted_preparation_can_resume(tmp_path, monkeypatch):
     monkeypatch.setattr(benchmarks, 'comparison_report', lambda *args: None)
     continuation.comparison(root, resume=True)
     assert len(json.loads((root/'nlqr/problems.json').read_text())['cases']) == 10
+
+
+@pytest.mark.parametrize('algo', ['td3-nn', 'td-mpc2-nn'])
+def test_single_algorithm_nonlinear_start_and_resume(tmp_path, monkeypatch, algo):
+    root = tmp_path/algo
+    calls, reports = [], []
+    monkeypatch.setattr(scheduling, 'run_comparison_jobs', lambda jobs, gpu, cpu: calls.append((jobs, gpu, cpu)))
+    monkeypatch.setattr(benchmarks, 'comparison_report', lambda roots, out, **kw: reports.append((roots, kw)))
+    parser = build_parser()
+    args = parser.parse_args(['compare-all', str(root), '--groups', 'nlqr', '--algos', algo,
+                             '--seed-batch-size', '32', '--workers-per-gpu', '10'])
+    args.func(args)
+    jobs, gpu, cpu = calls[-1]
+    assert len(jobs) == 10 and gpu == 10
+    assert {j['algo_name'] for j in jobs} == {algo}
+    assert {j['problem_name'] for j in jobs} == {'nlqr_energy'}
+    assert len({j['out_dir'].parent for j in jobs}) == 10
+    assert all(j['n_seeds'] == 256 and j['seed_batch_size'] == 32 for j in jobs)
+    assert not (root/'lqr').exists()
+    saved = (root/'nlqr/problems.json').read_bytes()
+    args = parser.parse_args(['resume', str(root)])
+    args.func(args)
+    assert [j['out_dir'] for j in calls[-1][0]] == [j['out_dir'] for j in jobs]
+    assert (root/'nlqr/problems.json').read_bytes() == saved
+    assert reports[-1] == ([root/'nlqr'], {'algorithms': [algo]})
+
+
+def test_resume_ppo_only_preserves_full_manifests(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(scheduling, 'run_comparison_jobs', lambda jobs, *args: calls.append(jobs))
+    monkeypatch.setattr(benchmarks, 'comparison_report', lambda *args, **kwargs: None)
+    root = tmp_path/'full'
+    continuation.comparison(root)
+    saved = {p: p.read_bytes() for p in root.glob('*/problems.json')}
+    parser = build_parser()
+    args = parser.parse_args(['resume', str(root), '--algos', 'ppo-nn'])
+    args.func(args)
+    assert len(calls[-1]) == 11
+    assert all(j['algo_name'] == 'ppo-nn' and j['resume'] for j in calls[-1])
+    assert all(p.read_bytes() == contents for p, contents in saved.items())
+
+
+def test_saved_ppo_settings_apply_to_unstarted_problems(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(scheduling, 'run_comparison_jobs', lambda jobs, *args: calls.append(jobs))
+    monkeypatch.setattr(benchmarks, 'comparison_report', lambda *args, **kwargs: None)
+    root = tmp_path/'full'
+    continuation.comparison(root)
+    config = dict(calls[0][0]['overrides'])
+    # Use an actual neural PPO configuration, as persisted by the older experiment.
+    from dataclasses import asdict
+    from algos.families import get_algorithm
+    algo = get_algorithm('ppo-nn')
+    config = asdict(algo.Config(**algo.configuration('matched', 1_000_000, 100)))
+    config.update(horizon=250, n_envs=8, minibatch_size=500)
+    config.pop('implementation_version')
+    path = root/'nlqr/nlqr_00/ppo-nn/batches/00000/meta.json'
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps({'config': config}))
+    parser = build_parser()
+    args = parser.parse_args(['resume', str(root), '--algos', 'ppo-nn', '--saved-config'])
+    args.func(args)
+    assert len(calls[-1]) == 11
+    assert all(j['overrides']['horizon'] == 250 and j['overrides']['implementation_version'] is None for j in calls[-1])
+    other = root/'nlqr/nlqr_01/ppo-nn/meta.json'
+    other.parent.mkdir(parents=True)
+    config['horizon'] = 500
+    other.write_text(json.dumps({'config': config}))
+    with pytest.raises(ValueError, match='inconsistent'):
+        args.func(args)
+    assert len(calls) == 2
