@@ -18,6 +18,9 @@ from utils.progress import ComparisonProgress
 
 
 def _worker_main(connection, path, device, compile_threads):
+    if os.name == 'nt':
+        from platform_support.windows import worker_job
+        job_handle = worker_job()  # Retained until OS process teardown.
     # Own a process group so interruption also stops compiler descendants.
     if hasattr(os, 'setsid'):
         os.setsid()
@@ -157,6 +160,11 @@ class Worker:
         return True
 
     def terminate(self):
+        if os.name == 'nt':
+            if self.process.is_alive():
+                self.process.terminate()  # Job Object also stops compiler children.
+            self.monitor.join(timeout=2)
+            return
         for sig in (signal.SIGTERM, signal.SIGKILL):
             if not self.process.is_alive():
                 break

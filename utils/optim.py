@@ -8,6 +8,7 @@ direction, parameter groups, clipping and failure masks; optimizer math lives he
 from __future__ import annotations
 
 from functools import lru_cache
+import os
 from types import FunctionType
 
 import numpy as np
@@ -62,7 +63,8 @@ class TorchAdam:
 
     A masked seed keeps its parameters, moments and step counter without touching
     other seeds. Temporarily masked updates do not change bias correction when
-    that seed resumes.
+    that seed resumes. Linux uses compiled tensor updates; native Windows uses
+    the same equations eagerly, without requiring Inductor/Triton.
     """
 
     def __init__(self, params: list[torch.Tensor], lr: float, b1: float = 0.9, b2: float = 0.999, eps: float = 1e-8):
@@ -102,6 +104,8 @@ def _adam_tensors(params, grads, moments, variances, mask, c1, c2, lr, b1, b2, e
 
 @lru_cache(maxsize=128)
 def _compiled_adam_update(signature):
+    if os.name == 'nt':
+        return _adam_tensors  # Same tensor equations; no unsupported Inductor toolchain.
     # Compilation is lazy: the first update compiles for its tensor shapes.
     # Dynamo caches by code object. Isolate network layouts so a suite of distinct
     # actors/critics does not exhaust one function's recompilation limit.

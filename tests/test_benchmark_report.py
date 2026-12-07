@@ -90,6 +90,7 @@ def test_million_step_matched_presets_have_no_rounding():
         assert cfg.total_steps % quantum == 0
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX Bash wrapper; native Python CLI is tested separately')
 def test_comparison_script_controls_and_report_only(tmp_path):
     executable = tmp_path/'python'
     log = tmp_path/'commands'
