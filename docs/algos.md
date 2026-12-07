@@ -2,18 +2,19 @@
 
 [README](../README.md) · [Running experiments](usage.md) · [Reading the graphs](reading-the-graphs.md) · [Creating reports](reports.md)
 
-This reference describes the current implementations and default settings. Values
-in a saved run's `meta.json` are authoritative for that run: explicit overrides,
-experiment budgets and historical implementations can differ from these defaults.
-The seven registered variants are listed below. Historical reproduction entry
-points are described separately at the end.
+This reference describes the current implementations and their default settings.
+For a saved run, the values in its `meta.json` are correct for that run. Explicit
+overrides, experiment budgets and historical implementations can be different from
+these defaults. This page lists the seven registered variants. The last section
+describes the historical reproduction entry points.
 
 ## Representations and network counts
 
-Counts are **per independent training seed**. Parallel environments collect data
-for the same policy; they are not independently trained actors. Target networks
-are moving copies of online parameters, not additional independently optimized
-policies. `S` is the observation dimension and `A` is the action dimension.
+The counts are **for each independent training seed**. Parallel environments
+collect data for the same policy. They are not independently trained actors.
+Target networks are moving copies of the online parameters. They are not more
+independently optimized policies. `S` is the observation dimension and `A` is the
+action dimension.
 
 | Algorithm | Actor / policy | Critics | Target copies | Other learned components |
 | --- | --- | --- | --- | --- |
@@ -25,14 +26,16 @@ policies. `S` is the observation dimension and `A` is the action dimension.
 | `td-mpc2-nn` | 1 neural Gaussian policy prior | 5 distributional Q critics | 5 Q critics | 1 encoder, 1 latent dynamics model, 1 distributional cost model |
 | `td-mpc2-lg` | 1 linear-Gaussian policy prior | 2 quadratic-feature cost critics | 2 cost critics | 1 linear dynamics model, 1 quadratic-feature stage-cost model |
 
-TD-MPC2 deploys a receding-horizon sampling planner. Its actor supplies proposals
-and bootstrap actions; evaluating that actor alone would evaluate a different
-controller. The `-lg` variants have no hidden neural layers. TD3-LG is deterministic
-despite the registry suffix; only PPO-LG and the TD-MPC2-LG prior are Gaussian.
+TD-MPC2 acts with a receding-horizon sampling planner. Its actor gives proposals
+and bootstrap actions. If you evaluate the actor alone, you evaluate a different
+controller. The `-lg` variants have no hidden neural layers. TD3-LG is
+deterministic, although its registry name ends in `-lg`. Only PPO-LG and the
+TD-MPC2-LG prior are Gaussian.
 
 ## Neural architectures
 
-Arrows include input and output dimensions. Hidden layers exclude the output.
+Each arrow chain includes the input and output dimensions. The hidden layers do
+not include the output.
 
 | Component | Dimensions | Activation / output |
 | --- | --- | --- |
@@ -46,16 +49,21 @@ Arrows include input and output dimensions. Hidden layers exclude the output.
 | TD-MPC2-NN policy prior | `512 → 512 → 512 → 2A` | LayerNorm + Mish hidden layers; mean and log-std parameters |
 | Each TD-MPC2-NN critic | `(512+A) → 512 → 512 → 101` | LayerNorm + Mish hidden layers; linear bin logits; 1% dropout after first linear layer, before LayerNorm |
 
-PPO's Gaussian actor **is a neural network**: the network predicts the mean,
-while a separate learned vector supplies the state-independent standard deviation.
-TD-MPC2 predicts both mean and standard deviation from the latent state.
+The Gaussian actor of PPO **is a neural network**. The network predicts the mean.
+A separate learned vector gives the standard deviation, which does not change with
+the state. TD-MPC2 predicts the mean and the standard deviation from the latent
+state.
 
-PPO and TD3 use orthogonal hidden weights with gain `sqrt(2)`, zero biases,
-actor output gain `0.01`, and critic output gain `1`. These initialization choices
-are project choices where the papers do not specify them. TD-MPC2 uses truncated
-normal weights (`std=0.02`, truncation bounds `[-2,2]`), zero biases, and zero
-cost/Q output weights. SimNorm groups contain 8 coordinates. Target critics and
-planning use evaluation mode; online critic dropout is active during learning.
+The initial weights are as follows:
+
+- PPO and TD3: orthogonal hidden weights with gain `sqrt(2)`, zero biases, actor
+  output gain `0.01` and critic output gain `1`. Where the papers do not give these
+  values, they are project choices.
+- TD-MPC2: truncated normal weights (`std=0.02`, truncation bounds `[-2,2]`), zero
+  biases and zero cost and Q output weights.
+
+Each SimNorm group contains 8 coordinates. Target critics and planning use
+evaluation mode. Online critic dropout is active during learning.
 
 ## Structured representations
 
@@ -66,18 +74,19 @@ planning use evaluation mode; online critic dropout is active during learning.
 | TD-MPC2-LG | Mean `-Kx`, diagonal Gaussian variance; clip sampled bounded actions | Learned `x_next = Ax + Bu`; stage cost and two terminal cost critics are symmetric quadratics plus constants; observed state is the latent state |
 | Monte Carlo | Epsilon-greedy over a discrete action grid | One Q table and visit-count table, with `41^S` state cells and 61 scalar actions by default |
 
-Structured TD-MPC2 supports vector observations/actions through `VectorLQLearner`;
-it is not restricted to scalar LQR. Monte Carlo supports only one action coordinate.
-Structured representability on LQR does not imply exact representation of the
-learned policy's value on NLQR. TD3-LG retains its documented critic-instability
-limitation under the matched defaults; see [source](../algos/td3.py).
+Structured TD-MPC2 supports vector observations and actions through
+`VectorLQLearner`. It is not limited to scalar LQR. Monte Carlo supports only one
+action coordinate. On LQR, the structured variants can represent the optimum. This
+does not mean that they can represent the value of the learned policy exactly on
+NLQR. With the matched defaults, TD3-LG keeps its documented critic instability.
+See the [source](../algos/td3.py).
 
 ## Configuration defaults
 
-The following tables list the actual dataclass field names accepted by `--set`
-for `run` and `crude`. `—` means that the field is not part of that variant.
-Python API configs default to CPU; CLI commands default to automatic device
-selection. A `null` TD-MPC2-NN `warmup` selects the heuristic described below.
+These tables give the real dataclass field names that `--set` accepts for `run`
+and `crude`. `—` means that the field is not part of that variant. Python API
+configs use the CPU by default. CLI commands select the device automatically by
+default. For TD-MPC2-NN, a `null` `warmup` selects the rule described below.
 
 ### PPO
 
@@ -212,44 +221,51 @@ selection. A `null` TD-MPC2-NN `warmup` selects the heuristic described below.
 | Target update | None | Every 2 critic updates; `target ← (1−tau) target + tau online` | Every model update, same Polyak convention | Every model update, same Polyak convention |
 | Terminal planner value | Not applicable | Not applicable | Mean of 2 randomly sampled online critics | Mean of both online critics |
 
-Adam uses betas `(0.9, 0.999)`. PPO normalizes minibatch advantages. PPO-NN
-carries environment state across rollout boundaries. Its separate 500-step
-benchmark episode limit bootstraps from the pre-reset state and stops GAE from
-propagating across the reset. PPO-LG retains its existing rollout/reset protocol.
+Adam uses betas `(0.9, 0.999)`. PPO normalizes the minibatch advantages. PPO-NN
+keeps the environment state across rollout boundaries. It also has a separate
+500-step benchmark episode limit. At this limit, it bootstraps from the state
+before the reset, and GAE does not continue across the reset. PPO-LG keeps its
+existing rollout and reset protocol.
 
 TD3-NN noise uses physical action units: exploration std `0.1`, target smoothing
-std `0.2`, and smoothing clip `0.5`, without multiplying by the action bound.
-TD3-LG retains its original bound-scaled noise. Neural TD3's warm-up of 10,000
-follows the paper's fixed-length-task setting; the paper uses 1,000 on other tasks.
+std `0.2` and smoothing clip `0.5`. These values are not multiplied by the action
+bound. TD3-LG keeps its original noise, which is scaled by the bound. The warm-up of
+10,000 for neural TD3 follows the paper setting for fixed-length tasks. The paper
+uses 1,000 on other tasks.
 
-TD-MPC2-NN uses 101 two-hot symlog bins over `[-10,10]`. The policy's log standard
-deviation is mapped with tanh to `[-10,2]`. All tasks use tanh-squashed priors and normalized `[-1,1]`
-planner actions internally, scaled to physical bounds at the environment boundary. Planner iterations are
-`iterations + 2` when `A >= 20`, otherwise `iterations`.
+TD-MPC2-NN uses 101 two-hot symlog bins over `[-10,10]`. A tanh maps the log
+standard deviation of the policy to `[-10,2]`. On all tasks, the priors are
+tanh-squashed and the planner actions are normalized to `[-1,1]` internally. At the
+environment boundary, the actions are scaled to the physical bounds. The planner
+uses `iterations + 2` iterations when `A >= 20`. Otherwise it uses `iterations`.
 
 With `warmup=null`, TD-MPC2-NN collects `max(5 * episode_length, 1000)` seed
-interactions: 2,500 by default. With `pretrain=true`, its first training event
-performs that many model/prior updates, then it updates every `update_every`
-interactions. TD-MPC2-LG performs `ceil(warmup/update_every)` updates at its first
-training event (157 by default), then one every 16 interactions. These extra
-updates do not count as new environment interactions.
+interactions. By default, this is 2,500. With `pretrain=true`, its first training
+event does the same number of model and prior updates. After that, it updates every
+`update_every` interactions. TD-MPC2-LG does `ceil(warmup/update_every)` updates at
+its first training event (157 by default). After that, it does one update every 16
+interactions. These extra updates are not new environment interactions.
 
-TD-MPC2-LG's fixed planner std limits are `0.05` and `2`, temperature is `0.5`,
-and model/cost/value loss weights are `20 / 0.1 / 0.1`. Initial dynamics and
-policy gain are zero, cost/critic coefficients have normal std `0.01`, and prior
-std is `0.5`. Its inherited `gamma` field is used by scalar reproduction; the
-registered vector runner uses `problem.gamma`. Its `bound` field supplies the
-random warm-up range on unbounded tasks; physical bounds come from the problem.
+TD-MPC2-LG has these fixed values:
 
-Monte Carlo averages first-visit episode returns using visit counts. Its 61-action
-grid consists of zero and 30 logarithmically spaced magnitudes in each direction.
-Each state coordinate uses a sinh-spaced grid on `[-2,2]`; observations outside
-that interval fall in edge cells. Tables start at zero.
+- Planner std limits `0.05` and `2`, and temperature `0.5`.
+- Model, cost and value loss weights `20 / 0.1 / 0.1`.
+- Initial dynamics and policy gain of zero. The cost and critic coefficients start
+  with normal std `0.01`. The prior std is `0.5`.
+
+The scalar reproduction uses its inherited `gamma` field. The registered vector
+runner uses `problem.gamma`. On unbounded tasks, its `bound` field gives the range
+of the random warm-up actions. The physical bounds come from the problem.
+
+Monte Carlo averages the first-visit episode returns with visit counts. Its
+61-action grid contains zero and 30 logarithmically spaced magnitudes in each
+direction. Each state coordinate uses a sinh-spaced grid on `[-2,2]`. An observation
+outside this interval goes into an edge cell. The tables start at zero.
 
 ## Experiment profiles and interaction budgets
 
-`suite` and `matched-lq` set `total_steps` and `n_checkpoints` from their CLI flags.
-The only additional registry profile overrides are:
+`suite` and `matched-lq` set `total_steps` and `n_checkpoints` from their CLI
+flags. The registry profiles add only these overrides:
 
 | Algorithm | `suite` profile | `matched` profile |
 | --- | --- | --- |
@@ -259,14 +275,19 @@ The only additional registry profile overrides are:
 | TD-MPC2-NN / TD-MPC2-LG | Dataclass defaults | Dataclass defaults |
 | Monte Carlo | `horizon=128` | Dataclass defaults (`horizon=500`) |
 
-PPO-NN retains its 2,048-step horizon in both profiles and uses a final partial
-rollout/minibatch when needed to meet the exact interaction budget. The budget
-must be divisible by `n_envs`. PPO-LG and Monte Carlo use complete rollouts/episodes;
-choose divisible budgets for direct runs. Suite CLI budgets must be multiples
-of 512, or 2,000 with `--training-profile matched`; `matched-lq` requires multiples
-of 2,000. These are command-level constraints, not shared network sizes or
-optimizer schedules. A 10,000-step TD3-NN run ends at warm-up and does not train
-the actor/critics; use a larger budget to study learning.
+PPO-NN keeps its 2,048-step horizon in the two profiles. When necessary, it uses a
+final partial rollout and minibatch to get the exact interaction budget. The budget
+must be divisible by `n_envs`. PPO-LG and Monte Carlo use complete rollouts and
+episodes. For direct runs, select budgets that divide evenly.
+
+The budget rules are:
+
+- `suite`: a multiple of 512, or of 2,000 with `--training-profile matched`.
+- `matched-lq`: a multiple of 2,000.
+
+These rules apply to the commands only. They are not shared network sizes or
+optimizer schedules. A 10,000-step TD3-NN run stops at the end of the warm-up and
+does not train the actor or the critics. To study learning, use a larger budget.
 
 ## Evaluation, execution and provenance
 
@@ -280,22 +301,23 @@ the actor/critics; use a larger budget to study learning.
 | TD-MPC2-NN | Sampling planner; mean cost over 3 fixed evaluation streams | CPU/CUDA; float64 CPU / float32 GPU with `auto` precision |
 | TD-MPC2-LG | Sampling planner; mean cost over 3 fixed evaluation streams | CPU, NumPy and float64 structured PyTorch autograd |
 
-Generic rollout evaluation uses `eval_horizon=5000`. TD-MPC2 stream seeds start
-at 910000. Evaluation streams are distinct from training seeds. The evaluator
-reports `1 - J*/J`; reference solutions are not supplied to learning. Environment
-simulation and costs remain float64. Each seed owns independent model parameters,
-random streams and optimizer state, regardless of execution batching.
+Generic rollout evaluation uses `eval_horizon=5000`. The TD-MPC2 stream seeds start
+at 910000. The evaluation streams are different from the training seeds. The
+evaluator gives `1 - J*/J`. The learners never get the reference solutions. The
+environment simulation and the costs always use float64. Each seed has its own
+model parameters, random streams and optimizer state, also in a batch.
 
-TD3-NN and TD-MPC2-NN use the problem's action bound when supplied, or their
-`action_scale=1.0` controller bound otherwise. This limits the policy class on
-unbounded problems; it does not change the plant or the exact reference optimum.
-A zero gap is not guaranteed to be attainable by the restricted controller.
+TD3-NN and TD-MPC2-NN use the action bound of the problem, if it has one.
+Otherwise, they use their `action_scale=1.0` controller bound. On unbounded
+problems, this limits the policy class. It does not change the plant or the exact
+reference optimum. Thus, the limited controller possibly cannot get a zero gap.
 
-The neural configurations carry `implementation_version="paper-v2"`. Resume
-requires matching saved configurations and seed identities; older results lacking
-this version cannot be silently merged into corrected runs. Architecture overrides
-remain supported for explicit ablations and are recorded in metadata. Rebuilding
-reports does not change the implementation that produced their arrays.
+The neural configurations contain `implementation_version="paper-v2"`. To
+continue a run, `resume` needs the same saved configurations and seed identities.
+Older results without this version cannot be silently combined with corrected
+runs. You can still override the architecture for explicit ablations. The
+metadata records these overrides. A new report does not change the implementation
+that made its arrays.
 
 ## Paper references and benchmark adaptations
 
@@ -307,11 +329,13 @@ reports does not change the implementation that produced their arrays.
 | Structured variants | Project linear/quadratic adaptations of the corresponding algorithms; not the papers' neural architectures. |
 | Monte Carlo | First-visit, epsilon-greedy control following Sutton & Barto §5.4, with project-specific grids. |
 
-The experiments use this project's LQR/NLQR environments and supplied discounts.
-TD-MPC2 learns costs with sign-consistent pessimistic targets. Neural TD3 and TD-MPC2 use bounded controller actions on every task.
-The structured variants retain their original action parameterizations. Initializations or other choices unspecified by a paper remain explicit
-project settings. These are algorithm benchmarks on custom tasks, not bit-for-bit
-reproductions of the original papers' experiments.
+The experiments use the LQR and NLQR environments of this project and their
+discounts. TD-MPC2 learns costs with pessimistic targets that have the correct
+sign. Neural TD3 and TD-MPC2 use bounded controller actions on all tasks. The
+structured variants keep their original action parameterizations. Where a paper
+does not specify the initialization or another choice, the project sets it
+explicitly. These experiments are algorithm benchmarks on custom tasks. They are
+not exact reproductions of the experiments in the original papers.
 
 ## Historical reproduction entry points
 
@@ -321,9 +345,10 @@ reproductions of the original papers' experiments.
 | `algos.td_mpc2.LQConfig` / `run_td` / `train_lg_scalar` | Original scalar 16-parameter TD-MPC2-LQ and certified tail evaluator; distinct from registered vector `train_lg` |
 | Report ID `ppo-lg-published` | Imported historical linear PPO results; not a selectable neural variant |
 
-Use the [locked protocol](../experiments/lq-comparison-protocol.md) and
-[reproduction instructions](../experiments/lq-comparison-README.md) for the measured
-historical settings and software versions. They are not replaced by current defaults.
+For the measured historical settings and software versions, use the
+[locked protocol](../experiments/lq-comparison-protocol.md) and the
+[reproduction instructions](../experiments/lq-comparison-README.md). The current
+defaults do not replace them.
 
 Source of truth: [registry and profiles](../algos/families.py),
 [PPO](../algos/ppo.py), [TD3](../algos/td3.py),

@@ -1,12 +1,47 @@
 \documentclass{beamer}
 \usetheme{default}
 \setbeamertemplate{navigation symbols}{}
-\usepackage{amsmath}
+\usepackage{amsmath, amssymb}
+\graphicspath{{../utils/assets/}}
 \usepackage{tikz}
 \usetikzlibrary{positioning}
 
-% A slide still to be written: shows what belongs there.
-\newcommand{\placeholder}[1]{\begin{block}{To write}#1\end{block}}
+% One Dark palette: chalk-coloured text on a dark board.
+\definecolor{odBg}{HTML}{282C34}
+\definecolor{odFg}{HTML}{ABB2BF}
+\definecolor{odRed}{HTML}{E06C75}
+\definecolor{odGreen}{HTML}{98C379}
+\definecolor{odYellow}{HTML}{E5C07B}
+\definecolor{odPurple}{HTML}{C678DD}
+\definecolor{odBlue}{HTML}{61AFEF}
+\definecolor{odCyan}{HTML}{56B6C2}
+\definecolor{odOrange}{HTML}{D19A66}
+\definecolor{odComment}{HTML}{7F848E}  % One Dark Pro comment grey; #5C6370 is too faint projected
+\setbeamercolor{background canvas}{bg=odBg}
+\setbeamercolor{normal text}{fg=odFg, bg=odBg}
+\setbeamercolor{structure}{fg=odGreen}
+\setbeamercolor{frametitle}{fg=odYellow}
+\setbeamercolor{title}{fg=odYellow}
+\setbeamercolor{subtitle}{fg=odComment}
+\setbeamercolor{section in toc}{fg=odYellow}
+\setbeamercolor{subsection in toc}{fg=odFg}
+\setbeamercolor{alerted text}{fg=odRed}
+\setbeamercolor{block title}{fg=odCyan}
+\setbeamercolor{block title alerted}{fg=odOrange}
+\setbeamercolor{block title example}{fg=odBlue}
+\setbeamertemplate{itemize items}[circle]
+
+% Equation colours, the same meaning on every slide.
+\newcommand{\cost}[1]{\textcolor{odRed}{#1}}        % cost paid
+\newcommand{\val}[1]{\textcolor{odBlue}{#1}}        % value: cost still to come
+\newcommand{\act}[1]{\textcolor{odOrange}{#1}}      % action / control
+\newcommand{\opt}[1]{\textcolor{odPurple}{#1}}      % exact optimum
+\newcommand{\learned}[1]{\textcolor{odCyan}{#1}}    % what the agent learns
+
+% A slide part still to be written: shows what belongs there.
+\newcommand{\placeholder}[1]{\begin{alertblock}{To write}#1\end{alertblock}}
+% One-line hand-off to the next slide or section, bottom of the frame.
+\newcommand{\bridge}[1]{\vfill\hfill{\small\color{odComment}\emph{Next: #1}}}
 
 \title{Can We Measure Reinforcement Learning with Machine Precision?}
 \subtitle{Draft}
@@ -27,57 +62,64 @@
 
 \subsection{What even is RL?}
 
-\begin{frame}{What Even Is Reinforcement Learning?}
-  \centering
-  \begin{tikzpicture}[box/.style={draw, rounded corners, minimum width=2.6cm, minimum height=1cm}]
-    \node[box] (agent) {Agent $\pi$};
-    \node[box, right=3.2cm of agent] (env) {Environment};
-    \draw[->, thick] (agent.north) to[bend left=35] node[above] {action $u_t$} (env.north);
-    \draw[->, thick] (env.south) to[bend left=35] node[below] {state $x_{t+1}$, reward $r_{t+1}$} (agent.south);
-  \end{tikzpicture}
-  \vspace{0.5em}
-  \begin{itemize}
-    \item The agent picks actions; the environment answers with a new state and a reward
-    \item Goal: a policy $\pi$ that maximizes the discounted return
-          $\sum_t \gamma^t r_t$
-    \item The agent does \emph{not} know the dynamics or the reward function:
-          it learns from trial and error
-  \end{itemize}
+\begin{frame}{What Is Reinforcement Learning?}
+  \begin{columns}[c]
+    \begin{column}{0.42\linewidth}
+      \centering
+      \begin{tikzpicture}[scale=0.75]
+        \fill[odRed, opacity=0.35] (1,1) rectangle (2,2);
+        \fill[odRed, opacity=0.35] (2,2) rectangle (3,3);
+        \fill[odGreen, opacity=0.45] (3,3) rectangle (4,4);
+        \draw[odComment] (0,0) grid (4,4);
+        \node[odGreen] at (3.5,3.5) {\textbf{goal}};
+        \node at (1.5,1.5) {\small\cost{lava}};
+        \node at (2.5,2.5) {\small\cost{lava}};
+        \fill[odCyan] (0.5,0.5) circle (0.25);
+        \draw[->, thick, odOrange] (0.5,0.8) -- (0.5,1.3);
+        \draw[->, thick, odOrange] (0.5,1.5) -- (0.5,2.3);
+        \draw[->, thick, odOrange] (0.5,2.5) -- (0.5,3.3);
+        \draw[->, thick, odOrange] (0.8,3.5) -- (2.7,3.5);
+      \end{tikzpicture}
+    \end{column}
+    \begin{column}{0.56\linewidth}
+      \begin{itemize}
+        \item An \learned{agent} moves around a grid
+        \item Each \act{move} has a \cost{cost}
+        \item It learns a \emph{policy}: what to do in each square
+        \item Nobody gives it the map: trial and error only
+      \end{itemize}
+    \end{column}
+  \end{columns}
 \end{frame}
 
-\subsection{Hamilton--Jacobi--Bellman}
+\subsection{The Bellman equation}
 
-\begin{frame}{Hamilton--Jacobi--Bellman: What Optimal Means}
-  Write the reward as a cost, $r_t = -c(x_t, u_t)$. The optimal cost-to-go $V$ pays the
-  cost now plus the discounted cost from the next state (Bellman, discrete time):
+\begin{frame}{The Bellman Equation}
+  The value of a state = the best action from it, plus where that action leads:
   \[
-    V(x) = \min_u \Bigl[\, c(x, u) + \gamma\, V\bigl(f(x, u)\bigr) \Bigr]
-  \]
-  Its continuous-time form is the Hamilton--Jacobi--Bellman equation:
-  \[
-    \rho\, V(x) = \min_u \Bigl[\, c(x, u) + \nabla V(x)^\top f(x, u) \Bigr]
+    \val{V(s)} = \min_{\act{a}} \Bigl[\,
+      \underbrace{\cost{c(s, \act{a})}}_{\text{cost now}}
+      + \underbrace{\gamma\, \val{V(s')}}_{\text{best cost from where you land}} \Bigr]
   \]
   \begin{itemize}
-    \item Solve for $V$, and the optimal policy is the minimizing $u$
-    \item The optimal cost from $x_0$ is $J^\star = V(x_0)$
+    \item Know $\val{V}$ everywhere, and the best policy is ``take the min''
+    \item Continuous time: the Hamilton--Jacobi--Bellman (HJB) equation
   \end{itemize}
 \end{frame}
 
 \subsection{The curse of dimensionality}
 
 \begin{frame}{The Curse of Dimensionality}
-  \begin{itemize}
-    \item Solving Bellman numerically: put $V$ on a grid of the state space
-    \item $N$ points per dimension, $n$ dimensions $\Rightarrow$ $N^n$ grid points
-    \item $N = 100$, $n = 10$: $10^{20}$ values to store and update
-  \end{itemize}
-  \vspace{0.5em}
-  So in general:
-  \begin{itemize}
-    \item RL \emph{approximates} the policy or value from samples instead
-    \item The true optimum $J^\star$ is unknown
-    \item Algorithms are compared with each other, never with the optimum
-  \end{itemize}
+  Put $\val{V}$ on a grid with 100 points per dimension:
+  \begin{center}
+    \renewcommand{\arraystretch}{1.4}
+    \begin{tabular}{rr}
+      1 dimension   & $100$ squares \\
+      2 dimensions  & $10^4$ squares \\
+      10 dimensions & $\cost{10^{20}}$ squares \\
+    \end{tabular}
+  \end{center}
+  So RL \emph{approximates} instead, and gives up knowing the true optimum.
 \end{frame}
 
 % ===========================================================================
@@ -85,195 +127,223 @@
 
 \begin{frame}
   \centering
-  \Large Can we measure the performance of reinforcement learning algorithms
-  with machine precision?
+  {\Large Can we measure the performance of reinforcement
+  learning algorithms with machine precision\ldots}
+  \pause
+  \vspace{1.5em}
+
+  {\Large\bfseries\color{odYellow} \ldots and what about an infinite number of seeds?}
 \end{frame}
 
-\begin{frame}{Idea: Problems Whose Optimum Is Known Exactly}
-  \begin{itemize}
-    \item Choose problems where the Bellman equation \emph{can} be solved in closed form
-    \item Then every trained policy $\pi$ has an exact optimality gap:
-  \end{itemize}
-  \[
-    g(\pi) = 1 - \frac{J^\star}{J(\pi)} \in [0, 1), \qquad g = 0 \iff \pi \text{ is optimal}
-  \]
-  \begin{itemize}
-    \item $J^\star$ is used only to score the agent: never in training
-  \end{itemize}
+\begin{frame}{We Stand on the Shoulders of Giants}
+  \centering
+  \includegraphics[width=\linewidth]{bakimeme-henderson.png}
 \end{frame}
 
-\begin{frame}{Measuring the Gap}
-  \placeholder{Independent seeds, checkpoints during training, confidence bands on the gap.}
+\begin{frame}{Verifying Versus Solving}
+  \begin{itemize}
+    \item \textbf{Solve} for $\val{V}$ from the dynamics: no closed form for nonlinear
+          systems, and exponentially harder per dimension
+    \item \textbf{Verify} a given $\val{V}$: plug it into the Bellman equation and see
+          if it holds
+    \item Same as convexity: checking a Hessian $\succeq 0$ is easy,
+          finding the minimum is the work
+  \end{itemize}
+  \bridge{so we need problems whose answer we already know}
 \end{frame}
 
 % ===========================================================================
-\section{Linear Problems}
+\section{Problems with Known Answers}
 
-\begin{frame}{Linear-Quadratic Regulation (LQR)}
-  Linear dynamics, quadratic cost:
-  \[
-    x_{t+1} = A x_t + B u_t, \qquad
-    c(x_t, u_t) = \underbrace{x_t^\top Q x_t}_{\text{distance from } 0}
-                + \underbrace{u_t^\top R u_t}_{\text{control effort}}
-  \]
+\begin{frame}{Linear-Quadratic Regulator (LQR)}
+  The classic problem with a known answer: linear dynamics, quadratic cost.
   \begin{itemize}
-    \item Drive the state to $0$ without spending too much control
-    \item Scalar case: $x_{t+1} = a x_t + b u_t$, cost $q x_t^2 + r u_t^2$
-  \end{itemize}
-\end{frame}
-
-\begin{frame}{Bellman Solved Exactly: the Riccati Equation}
-  Guess a quadratic cost-to-go $V(x) = x^\top P x$ and minimize over $u$:
-  \[
-    u^\star = -K^\star x, \qquad
-    K^\star = \gamma \bigl(R + \gamma B^\top P B\bigr)^{-1} B^\top P A
-  \]
-  The guess is consistent when $P$ solves the discounted Riccati equation
-  \[
-    P = Q + \gamma A^\top P A
-        - \gamma^2 A^\top P B \bigl(R + \gamma B^\top P B\bigr)^{-1} B^\top P A
-  \]
-  \begin{itemize}
-    \item Optimal cost: $J^\star = x_0^\top P x_0$, exact to machine precision
-  \end{itemize}
-\end{frame}
-
-\begin{frame}{Example: Scalar LQR}
-  With $a = b = q = r = x_0 = 1$ the Riccati equation is one quadratic in $p$:
-  \[
-    \gamma p^2 + (1 - 2\gamma)\, p - 1 = 0
-  \]
-  For $\gamma = 0.99$:
-  \[
-    K^\star = 0.615251, \qquad J^\star = p = 1.615251
-  \]
-  \begin{itemize}
-    \item Every trained agent is scored against these numbers
-  \end{itemize}
-\end{frame}
-
-\begin{frame}{Why Linear-Gaussian Agents?}
-  \begin{itemize}
-    \item The optimal controller $u = -K^\star x$ is linear
-    \item Give the agent a linear policy, so the optimum is \emph{inside} its policy class
-    \item Then the gap can reach $0$: any gap left is learning error,
-          not a limit of the representation
-    \item Compare: tabular Monte Carlo as a baseline with no structure at all
-  \end{itemize}
-\end{frame}
-
-\begin{frame}{Baseline: Monte Carlo Control}
-  On-policy first-visit Monte Carlo with an $\varepsilon$-greedy policy
-  \begin{itemize}
-    \item Lookup table $Q(s, a)$ over binned states and a fixed action grid
-    \item No bootstrapping, no function approximation: the crude baseline
-    \item Each first visit averages its return into $Q$:
+    \item Guess $\val{V(x)} = x^\top \opt{P} x$, and the Bellman equation closes exactly
+          (the Riccati equation)
   \end{itemize}
   \[
-    Q(s, a) \leftarrow Q(s, a) + \frac{1}{n(s,a)} \bigl( G_t - Q(s, a) \bigr)
+    \act{u^\star} = -\opt{K^\star} x, \qquad \opt{J^\star} = x_0^\top \opt{P} x_0
   \]
+  \begin{itemize}
+    \item The optimal policy and its cost, to machine precision
+    \item But only for \emph{linear} dynamics
+  \end{itemize}
+  \bridge{how do we get nonlinear problems with known answers?}
 \end{frame}
 
-\begin{frame}{PPO-LG: Proximal Policy Optimization, Linear-Gaussian}
-  \begin{itemize}
-    \item Linear-Gaussian actor $u \sim \mathcal{N}(-K x, \sigma^2)$, quadratic-feature critic
-    \item Advantages from GAE, minibatch epochs on the clipped objective:
-  \end{itemize}
-  \begin{gather*}
-    L(\theta) = \mathbb{E}_t\Bigl[\min\bigl(\rho_t(\theta) A_t,\;
-      \operatorname{clip}(\rho_t(\theta), 1-\epsilon, 1+\epsilon) A_t\bigr)\Bigr] \\
-    \rho_t(\theta) = \frac{\pi_\theta(u_t \mid x_t)}{\pi_{\theta_\text{old}}(u_t \mid x_t)}
-  \end{gather*}
-  \begin{itemize}
-    \item Closed-form gradients in NumPy; the learned $K$ can reach $K^\star$
-  \end{itemize}
+\begin{frame}{Reverse Engineering}
+  \centering
+  \hspace*{-0.4cm}\begin{tikzpicture}[lbl/.style={font=\footnotesize, odComment, align=center},
+                      flow/.style={->, very thick, odBlue}]
+    % The application runs: all anyone sees is the bits.
+    \node[odComment, font=\ttfamily\tiny, align=center] at (0,-2.2)
+      {01001101 10100110\\11010010 00111010};
+    \node[rotate=8]   at (0.35,0.05)  {\includegraphics[width=1.5cm]{gta5.png}};
+    \node[rotate=12]  at (-0.2,1.35)  {\includegraphics[width=2.1cm]{fortnite-light.png}};
+    \node[rotate=-10] at (0.1,-1.3)   {\includegraphics[width=2.5cm]{minecraft.png}};
+    \node[lbl] at (0,-2.85) {the app runs:\\only the bits};
+    % The reverse engineers.
+    \node[rotate=-8] at (5.0,2.35) {\includegraphics[width=2.2cm]{claude-light.png}};
+    \node[rotate=9]  at (5.6,1.55) {\includegraphics[width=1.9cm]{openai-light.png}};
+    \node[rotate=-5] at (4.9,0.8)  {\includegraphics[width=1.8cm]{grok-light.png}};
+    \node[lbl] at (5.2,0.05) {reverse engineers};
+    % The recovered source.
+    \node[draw=odComment, rounded corners, font=\ttfamily\scriptsize, align=left,
+          inner sep=5pt] (code) at (8.4,-0.6)
+      {\textcolor{odPurple}{def} step(x, u):\\
+       \ \ ...\\
+       \ \ \textcolor{odPurple}{return} x\_next};
+    \node[lbl] at (8.4,-1.65) {source code};
+    % The loop.
+    \draw[flow] (1.4,1.6) to[bend left=25] node[lbl, above left] {read the bits} (3.8,2.3);
+    \draw[flow] (6.6,1.5) to[bend left=25] node[lbl, above right] {decompile} (7.9,0.0);
+    \draw[flow] (8.2,-2.0) to[bend left=20] node[lbl, below] {port it: runs for anyone} (1.6,-2.6);
+  \end{tikzpicture}\\[0.3em]
+  {\small\color{odComment} The metaphor for what \textbf{Ibrahim et al.\ (2026)} allow:
+  start from the answer, rebuild the problem.}
+  \bridge{the same move, for control problems}
 \end{frame}
 
-\begin{frame}{TD3-LG: Twin Delayed DDPG, Linear}
-  \begin{itemize}
-    \item Deterministic linear actor $\mu_K(x) = \operatorname{clip}(-K x, -b, b)$
-    \item Twin quadratic critics $Q_i(x, u) = z^\top W_i z + c_i$, $\; z = (x, u)$
-    \item TD3's three changes to DDPG: clipped double Q, delayed policy updates,
-          target policy smoothing
-  \end{itemize}
+\begin{frame}{Converse Optimality}
+  \begin{center}
+    \renewcommand{\arraystretch}{1.3}
+    \begin{tabular}{l|l}
+      \textbf{Reverse engineering} & \textbf{Converse optimality} \\ \hline
+      the bits that must run     & the answer $\val{V}$, chosen first \\
+      the source code we recover & the dynamics $f(x)$, built after \\
+    \end{tabular}
+  \end{center}
+  For $\dot x = f(x) + g(x)\act{u}$: choose $\val{V(x)} = x^\top \opt{P} x$, then build
   \[
-    y = r + \gamma \min_{i=1,2} Q'_i\bigl(x', \mu_{K'}(x') + \text{clipped noise}\bigr)
+    f(x) = A x + \tfrac12\, g(x) R^{-1} g(x)^\top \opt{P} x,
+    \qquad \act{u^\star(x)} = -R^{-1} g(x)^\top \opt{P} x
   \]
-\end{frame}
-
-\begin{frame}{TD-MPC2-LG: Model-Based Planning, Linear/Quadratic}
   \begin{itemize}
-    \item Structured adaptation of TD-MPC2: learns linear dynamics and quadratic models
-    \item Acts by planning with the learned model
-    \item Supports bounded scalar LQR only
+    \item \textbf{Ibrahim et al.\ (2026)}: discrete time with noise; change the dynamics,
+          keep the exact answer
+    \item Our suite: $g(x)$ bent with $\cos(k x_1)$, ten random problems, each with an
+          exact $\opt{J^\star}$
   \end{itemize}
-\end{frame}
-
-\begin{frame}{Results on Linear Problems}
-  \placeholder{Learning curves and final gaps on bounded scalar LQR, all agents.}
+  \bridge{now every policy can be graded exactly}
 \end{frame}
 
 % ===========================================================================
-\section{Nonlinear Problems}
+\section{The Gap and the Learning Curve}
 
-\begin{frame}{Next Step: a Nonlinear Problem with a Known Optimum}
-  Bend an LQR problem so that its Riccati $P$ is still the exact cost-to-go:
-  \begin{gather*}
-    x^+_n = s(x)\, (A x)_n + \beta(x)\, u, \qquad
-    \beta(x) = b\, \frac{2 + \cos(k x_1)}{3} \\
-    s(x) = \sqrt{\frac{r + \gamma p\, \beta(x)^2}{r + \gamma p\, b^2}}
-  \end{gather*}
+\begin{frame}{The Gap and the Learning Curve}
+  \begin{columns}[c]
+    \begin{column}{0.5\linewidth}
+      Score any policy $\pi$ against the exact optimum:
+      \[
+        g(\pi) = 1 - \frac{\opt{J^\star}}{\learned{J(\pi)}}
+      \]
+      \begin{itemize}
+        \item $g = 0$: optimal; $g = 0.5$: twice the optimal cost
+        \item Measure $g$ at checkpoints during training: a \emph{learning curve}
+        \item $\opt{J^\star}$ only grades: the agent never sees it
+      \end{itemize}
+    \end{column}
+    \begin{column}{0.48\linewidth}
+      \centering
+      \begin{tikzpicture}[scale=0.9]
+        \draw[->, odComment] (0,0) -- (4.6,0) node[below left, font=\scriptsize] {training};
+        \draw[->, odComment] (0,0) -- (0,3.2) node[above, font=\scriptsize] {gap $g$};
+        \draw[dashed, odPurple, thick] (0,0.15) -- (4.4,0.15);
+        \node[above right, font=\scriptsize, odPurple] at (0.2,0.15) {$g = 0$: optimal};
+        \draw[odCyan, very thick] (0.05,2.9) .. controls (0.8,1.0) and (1.8,0.6) .. (4.3,0.4);
+        \draw[odCyan, opacity=0.35] (0.05,2.8) .. controls (0.9,1.6) and (2.0,0.9) .. (4.3,0.7);
+        \draw[odCyan, opacity=0.35] (0.05,3.0) .. controls (0.6,0.7) and (1.6,0.4) .. (4.3,0.25);
+        \node[font=\scriptsize, odCyan, align=left] at (2.9,1.6) {one line\\per seed};
+      \end{tikzpicture}
+    \end{column}
+  \end{columns}
+  \bridge{who are we grading?}
+\end{frame}
+
+\begin{frame}{Monte Carlo Control}
+  \textbf{Idea:} try moves, average the results in a table
   \begin{itemize}
-    \item The input gain now depends on the state; $k$ sets how nonlinear
-    \item Same optimal cost: $J^\star = x_0^\top P x_0$, for every $k$
+    \item Table $Q(s, \act{a})$ over binned states and a grid of actions
+    \item No model, no function approximation
   \end{itemize}
 \end{frame}
 
-\begin{frame}{Why Neural Agents?}
-  \[
-    u^\star(x) = -\frac{\gamma p\, \beta(x)\, s(x)}{r + \gamma p\, \beta(x)^2}\, (A x)_n
-  \]
+\begin{frame}{PPO: Proximal Policy Optimization}
+  \textbf{Idea:} improve the policy in small, clipped steps
   \begin{itemize}
-    \item The optimal policy is now nonlinear: for $k > 0$, no linear gain is optimal
-    \item A linear-Gaussian agent can no longer reach $g = 0$
-    \item Neural networks can represent nonlinear policies
+    \item PPO-LG: linear-Gaussian policy $\act{u} \sim \mathcal{N}(-\learned{K} x, \sigma^2)$;
+          the learned $\learned{K}$ can reach $\opt{K^\star}$, so $g = 0$ is possible
+    \item PPO-NN: Gaussian policy and critic, both small neural networks,
+          needed once $\act{u^\star(x)}$ is nonlinear
   \end{itemize}
 \end{frame}
 
-\begin{frame}{PPO-NN: Proximal Policy Optimization, Neural}
+\begin{frame}{TD3: Twin Delayed DDPG}
+  \textbf{Idea:} learn what each action is worth, then act on it
   \begin{itemize}
-    \item Same PPO training loop as PPO-LG
-    \item Gaussian actor and critic, both tanh MLPs (PyTorch, CPU or GPU)
+    \item Two critics; takes the pessimistic one to avoid overestimating
+    \item TD3-LG: deterministic linear policy $\act{u} = -\learned{K} x$, quadratic critics
+    \item TD3-NN: 400--300 ReLU policy with bounded output, neural critics
   \end{itemize}
 \end{frame}
 
-\begin{frame}{TD3-NN: Twin Delayed DDPG, Neural}
+\begin{frame}{TD-MPC2: Model-Based Planning}
+  \textbf{Idea:} learn a model of the system, then plan ahead with it
   \begin{itemize}
-    \item Deterministic 400--300 ReLU actor with bounded tanh output
-    \item Twin neural critics
-    \item Replay buffer, delayed updates and target smoothing, as in TD3-LG
+    \item TD-MPC2-LG: linear dynamics, quadratic cost and twin quadratic critics,
+          linear-Gaussian prior; runs on every registered problem
+    \item TD-MPC2-NN: latent dynamics, cost model and critic ensemble;
+          sampling-based planner
+  \end{itemize}
+  \bridge{how many seeds is enough?}
+\end{frame}
+
+% ===========================================================================
+\section{Numerical Experiments}
+
+\begin{frame}{Flipping a Coin}
+  \centering
+  \includegraphics[width=\linewidth]{results/seed_averaging.png}\\[0.4em]
+  \begin{itemize}
+    \item Flip a coin many times: the fraction of heads settles at its mean
+    \item Train an algorithm on many seeds: its average gap settles the same way
+    \item \textbf{Henderson et al.\ (2018)}: a few seeds can tell different stories,
+          so every run here uses 256
   \end{itemize}
 \end{frame}
 
-\begin{frame}{TD-MPC2-NN: Model-Based Planning, Neural}
-  \begin{itemize}
-    \item Learns a neural encoder, latent dynamics and a cost model
-    \item Gaussian actor prior and a distributional critic ensemble
-    \item Acts by planning: sampling-based (MPPI/CEM) search in the learned latent model
-    \item Runs on every registered problem
-  \end{itemize}
+\begin{frame}{Results: Bounded Scalar LQR}
+  \centering
+  \includegraphics[width=\linewidth]{results/lqr_gaps.png}\\[0.2em]
+  {\footnotesize\color{odComment} Mean gap and 25--75\% band; 256 seeds, 1M interactions each.
+  Draft: TD3-NN and TD-MPC2-NN still running.}
 \end{frame}
 
-\begin{frame}{Results on Nonlinear Problems}
-  \placeholder{Per-problem results on the generated nonlinear suite.}
+\begin{frame}{Results: Learning Curves on One Nonlinear Problem}
+  \centering
+  \includegraphics[width=\linewidth]{results/nlqr00_gaps.png}\\[0.2em]
+  {\footnotesize\color{odComment} Problem nlqr\_00: mean gap and 25--75\% band over 256 seeds.}
+\end{frame}
+
+\begin{frame}{Results: Ten Nonlinear Problems}
+  \centering
+  \includegraphics[width=\linewidth]{results/nlqr_final.png}\\[0.2em]
+  {\footnotesize\color{odComment} Final mean gap after 1M interactions.
+  Draft: PPO-NN has 64--256 seeds per problem so far; TD3-NN and TD-MPC2-NN still running.}
 \end{frame}
 
 % ===========================================================================
 \section{Conclusion}
 
-\begin{frame}{Back to the Question}
-  \placeholder{Can we measure RL with machine precision? What the exact gaps showed;
-  limitations; next steps.}
+\begin{frame}{Conclusion}
+  \begin{itemize}
+    \item Exact references turn learning curves into absolute scores
+    \item LQR: PPO-LG, PPO-NN and TD-MPC2-LG reach mean gaps of
+          $3$--$4 \times 10^{-3}$; TD3-LG $0.24$; Monte Carlo $0.74$
+    \item Nonlinear: PPO-NN $1$--$6 \times 10^{-3}$ on all ten problems;
+          Monte Carlo $0.07$--$0.13$
+  \end{itemize}
+  \placeholder{Answer to the question; limitations; next steps.}
 \end{frame}
 
 \end{document}

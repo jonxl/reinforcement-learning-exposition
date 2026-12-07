@@ -1,17 +1,29 @@
 # reinforcement-learning-exposition
 
-Compare reinforcement-learning algorithms on control problems with known optimal
-costs. Run independent training seeds, measure how far each policy is from optimal,
-and generate graphs and draft numerical-experiment reports.
+This project compares reinforcement-learning algorithms on control problems.
+For each problem, the optimal cost is known. The project does these tasks:
 
-The project includes tabular Monte Carlo control, neural and linear-Gaussian PPO,
-neural and structured TD-MPC2, and linear and neural TD3 variants. Experiments
-cover linear-quadratic regulation (LQR) and nonlinear quadratic regulation (NLQR): nonlinear dynamics
-with quadratic costs, constructed so the optimal value and policy are known.
+- It trains each algorithm with independent seeds.
+- It measures the gap between each policy and the optimum.
+- It makes graphs and draft reports of the numerical experiments.
+
+The project has these algorithms:
+
+- Tabular Monte Carlo control
+- PPO: neural and linear-Gaussian
+- TD-MPC2: neural and structured
+- TD3: linear and neural
+
+The experiments use two types of problem:
+
+- Linear-quadratic regulation (LQR).
+- Nonlinear quadratic regulation (NLQR). These problems have nonlinear dynamics and
+  quadratic costs. Their construction makes the optimal value and policy known.
 
 ## Quick start
 
-From the repository root, with Python 3.12+ and [uv](https://docs.astral.sh/uv/):
+You must have Python 3.12 or later and [uv](https://docs.astral.sh/uv/).
+Do these commands from the repository root:
 
 ```sh
 python scripts/run.py devices
@@ -22,20 +34,27 @@ python scripts/run.py crude --algos monte_carlo --problem lqr \
   --set total_steps=10000 n_checkpoints=10
 ```
 
-The launcher creates `.venv-hardware` on first use and lets uv select a PyTorch
-build for the detected hardware (NVIDIA CUDA, AMD ROCm, or CPU). Subsequent runs
-reuse it. Neural training automatically selects usable GPUs, with CPU fallback;
-pass `--cpu` to force CPU. AMD needs a supported GPU, OS and driver.
-See [hardware setup and batching](docs/usage.md#hardware-setup-and-seed-batching).
+On the first run, the launcher creates `.venv-hardware`. Then uv selects a PyTorch
+build for your hardware: NVIDIA CUDA, AMD ROCm, or CPU. Later runs use the same
+environment.
 
-The command prints its output directory under `results/crude_<timestamp>_lqr/`.
-Open `report/monte_carlo_runs.png` for the learning curve and `report/summary.md`
-for the results. This small example demonstrates the workflow; use multiple seeds
-and longer training to study performance.
+Neural training selects the usable GPUs automatically. If no GPU is usable, training
+uses the CPU. To use only the CPU, add `--cpu`. An AMD GPU must have a supported
+GPU model, operating system and driver. For more data, see
+[hardware setup and batching](docs/usage.md#hardware-setup-and-seed-batching).
+
+The command shows its output directory, `results/crude_<timestamp>_lqr/`.
+In this directory:
+
+- `report/monte_carlo_runs.png` shows the learning curve.
+- `report/summary.md` shows the results.
+
+This example only shows the workflow. To study performance, use more seeds and
+longer training.
 
 ## Compare all algorithms on bounded LQR
 
-Run all seven algorithms on the same bounded scalar LQR problem:
+This command runs all seven algorithms on the same bounded scalar LQR problem:
 
 ```sh
 python scripts/run.py matched-lq \
@@ -45,35 +64,45 @@ python scripts/run.py matched-lq \
   --out results/all_algorithms
 ```
 
-This is a substantial experiment: 280 million training interactions, plus
+This experiment is large. It uses 280 million training interactions, plus
 evaluation. For a smaller trial, use `--seeds 3 --steps 10000 --checkpoints 5`.
-Choose a fresh output directory for each experiment. TD3-NN uses 10,000 warm-up
-interactions, so the small trial exercises collection/evaluation but does not train
-its networks; use a larger budget to assess learning. TD-MPC2-NN uses the default
-5M architecture, so even small seed counts involve substantial computation.
+Use a new output directory for each experiment.
 
-Open `results/all_algorithms/benchmark_report/index.html` to browse the results.
-To rebuild the report and compile its LaTeX draft:
+Small trials have these limits:
+
+- TD3-NN uses 10,000 warm-up interactions. Thus, a small trial tests collection and
+  evaluation, but it does not train the TD3-NN networks. To measure learning, use a
+  larger budget.
+- TD-MPC2-NN uses the default 5M architecture. Thus, a small number of seeds also
+  needs much computation.
+
+To see the results, open `results/all_algorithms/benchmark_report/index.html`.
+To make the report again and compile its LaTeX draft, do these commands:
 
 ```sh
 python scripts/run.py report results/all_algorithms
 bash scripts/build-latex.sh results/all_algorithms/benchmark_report/benchmark.tex
 ```
 
-Compilation requires `latexmk` and a LaTeX installation; the PDF appears beside
-`benchmark.tex`. See [running experiments](docs/usage.md) for the nonlinear suite
-and [creating reports](docs/reports.md) for the complete reporting workflow.
+To compile, you must have `latexmk` and a LaTeX installation. The PDF is in the
+same directory as `benchmark.tex`. For the nonlinear suite, see
+[running experiments](docs/usage.md). For the full report workflow, see
+[creating reports](docs/reports.md).
 
-Current neural runs use `paper-v2`: PPO separates rollout collection from episode
-resets; TD3 uses unscaled paper noise magnitudes; TD3 and TD-MPC2 use bounded
-controller actions. Start a fresh output directory after this protocol change.
-See [algorithm settings](docs/algos.md) for bounds and benchmark choices.
+The current neural runs use the `paper-v2` protocol:
+
+- PPO collects rollouts separately from episode resets.
+- TD3 uses the noise magnitudes of the paper, without scaling.
+- TD3 and TD-MPC2 use bounded controller actions.
+
+The protocol changed, thus start each new run in a new output directory.
+For bounds and benchmark choices, see [algorithm settings](docs/algos.md).
 
 ## Run the nonlinear benchmark
 
-The NLQR suite tests learning beyond linear dynamics while retaining an exact
-optimal reference. This command runs ten generated nonlinear problems plus one
-scalar LQR reference, reporting each problem separately:
+The NLQR suite tests learning on nonlinear dynamics. Each problem keeps an exact
+optimal reference. This command runs ten generated nonlinear problems and one scalar
+LQR reference. It reports each problem separately:
 
 ```sh
 python scripts/run.py suite \
@@ -83,34 +112,48 @@ python scripts/run.py suite \
   --out results/nonlinear_suite
 ```
 
-All seven registered variants support these scalar-action suite problems, including
-the vector structured `td-mpc2-lg` implementation. See [algorithm settings](docs/algos.md)
-for network sizes, actor/critic counts, and learning defaults. For a small trial, use
-`--count 1 --seeds 2 --steps 4096 --checkpoints 4` and a fresh output directory.
-The full command uses about 180 million training interactions, plus evaluation.
+All seven registered variants can run these scalar-action suite problems. This
+includes the vector structured `td-mpc2-lg` implementation. For network sizes,
+actor and critic counts, and learning defaults, see
+[algorithm settings](docs/algos.md).
 
-Open `results/nonlinear_suite/benchmark_report/index.html` for the results.
-The same directory contains `benchmark.tex`, ready to compile with the build
-command above. See the [experiment guide](docs/usage.md#generated-nonlinear-suite)
-for problem generation and seed controls.
+For a small trial, use `--count 1 --seeds 2 --steps 4096 --checkpoints 4` and a new
+output directory. The full command uses approximately 180 million training
+interactions, plus evaluation.
+
+To see the results, open `results/nonlinear_suite/benchmark_report/index.html`.
+The same directory contains `benchmark.tex`. To compile it, use the build command
+above. For problem generation and seed controls, see the
+[experiment guide](docs/usage.md#generated-nonlinear-suite).
 
 ## What the graphs show
 
-Lower gap means closer to optimal. Each faint line is one training seed; the thick
-line is the mean across seeds. The dotted lines show the smallest and largest gaps.
+A lower gap is closer to optimal. In each graph:
+
+- Each light line is one training seed.
+- The thick line is the mean of all seeds.
+- The dotted lines show the smallest gap and the largest gap.
 
 ![Monte Carlo learning curves: individual seeds and their mean](notes/numerical-experiments/first-ppo-lqr-baseline/figures/monte_carlo_runs.png)
 
-Monte Carlo control: in this initial experiment, the mean remains far from optimal.
+Monte Carlo control: in this first experiment, the mean stays far from optimal.
 
 ![Linear-Gaussian PPO learning curves: individual seeds and their mean](notes/numerical-experiments/first-ppo-lqr-baseline/figures/ppo_runs.png)
 
-Linear-Gaussian PPO: individual runs vary, while the mean reaches a much smaller gap.
+Linear-Gaussian PPO: the seeds are different from each other, but the mean gap
+becomes much smaller.
 
-These are historical illustrations from the [first LQR experiment](notes/numerical-experiments/first-ppo-lqr-baseline/first-ppo-lqr-baseline-test.pdf):
-40 seeds per algorithm, one million training steps per seed, discount 0.99, and
-unbounded scalar LQR. The PPO figure uses the original linear-Gaussian implementation.
-They are separate from the bounded seven-algorithm experiment above.
+These figures are historical examples from the
+[first LQR experiment](notes/numerical-experiments/first-ppo-lqr-baseline/first-ppo-lqr-baseline-test.pdf).
+That experiment used these settings:
+
+- 40 seeds for each algorithm
+- One million training steps for each seed
+- Discount 0.99
+- Unbounded scalar LQR
+
+The PPO figure uses the original linear-Gaussian implementation. These figures are
+not part of the bounded seven-algorithm experiment above.
 
 ## Fixed comparison and resume
 
@@ -120,19 +163,28 @@ python scripts/run.py inspect results/full_comparison
 python scripts/run.py resume results/full_comparison
 ```
 
-This fixes 256 seeds and one million interactions per algorithm/problem: all seven
-algorithms on bounded LQR, and Monte Carlo plus the three neural algorithms on ten
-NLQR problems. A shared queue schedules batches subject to memory availability.
-Resume reuses completed compatible seed batches; interrupted batches restart.
-See [saved results and reruns](docs/usage.md#saved-results-and-reruns).
-Use `compare-all --groups nlqr --algos td3-nn` (or `td-mpc2-nn`) for a fresh
-single-algorithm shared queue across all ten nonlinear problems, and
-`resume ROOT --algos ppo-nn` to finish only PPO. See that guide for full commands.
+This comparison uses 256 seeds and one million interactions for each algorithm and
+problem:
+
+- On bounded LQR: all seven algorithms.
+- On ten NLQR problems: Monte Carlo and the three neural algorithms.
+
+A shared queue starts batches when memory is available. The `resume` command uses
+the completed compatible seed batches again. An interrupted batch starts again from
+the beginning. For more data, see
+[saved results and reruns](docs/usage.md#saved-results-and-reruns).
+
+You can also do these tasks:
+
+- To start a new shared queue for one algorithm on all ten nonlinear problems, use
+  `compare-all --groups nlqr --algos td3-nn` (or `td-mpc2-nn`).
+- To complete only PPO, use `resume ROOT --algos ppo-nn`.
+
+For the full commands, see that guide.
 
 ## Guides
 
-- [Algorithm settings](docs/algos.md): current architectures, actor/critic counts, complete defaults, profiles and paper references.
-
-- [Running experiments](docs/usage.md): algorithms, problems, seeds, budgets, CPU/GPU, and saved data.
-- [Reading the graphs](docs/reading-the-graphs.md): single runs, averages, uncertainty, and limiting arguments.
-- [Creating reports](docs/reports.md): figures, HTML, LaTeX drafts, and historical experiments.
+- [Algorithm settings](docs/algos.md): current architectures, actor and critic counts, all defaults, profiles and paper references.
+- [Running experiments](docs/usage.md): algorithms, problems, seeds, budgets, CPU and GPU, and saved data.
+- [Reading the graphs](docs/reading-the-graphs.md): single runs, averages, uncertainty and limiting arguments.
+- [Creating reports](docs/reports.md): figures, HTML, LaTeX drafts, presentation slides and historical experiments.
