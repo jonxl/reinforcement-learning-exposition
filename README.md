@@ -1,5 +1,9 @@
 # reinforcement-learning-exposition
 
+Structured SAC is available as `sac-lg` for LQR comparisons; see
+[the SAC adaptation and matched protocol](docs/sac-lqr.md). Select it explicitly;
+existing comparison defaults are unchanged, and neural SAC/NLQR is not yet implemented.
+
 Compare reinforcement-learning algorithms on control problems with known optimal
 costs. Run independent training seeds, measure how far each policy is from optimal,
 and generate graphs and draft numerical-experiment reports.
