@@ -195,6 +195,26 @@ def _run_chunk(algo_name: str, problem_name: str, gamma: float, problem_params: 
     return result
 
 
+def _run_mixed_chunk(algo_name: str, pieces: list, cfg) -> dict:
+    """Train pieces of several problems as one batch: pieces = [(problem, gamma, params, seeds)].
+    Returns one result whose seed axis follows the pieces' order (split it with split_batch)."""
+    torch.set_num_threads(1)
+    algo = get_algo(algo_name)
+    problems = []
+    for name, gamma, params, _ in pieces:
+        algo.validate_problem(name)
+        problems.append(envs.make_problem(name, gamma, **params))
+    seeds = np.concatenate([np.asarray(chunk) for *_, chunk in pieces])
+    owner = np.repeat(np.arange(len(pieces)), [len(chunk) for *_, chunk in pieces])
+    problem = problems[0] if len(pieces) == 1 else envs.MixedProblem(problems, owner)
+    with telemetry.collect(seeds,problem,getattr(cfg,'device','cpu')) as audit:
+        result = algo.train(problem,seeds,cfg)
+        result.update(audit.export(result))
+        result.setdefault("precision", "float64")
+        result['torch_adam_backend'] = 'compiled' if algo.variant == 'nn' or algo.family == 'sac' else 'not_used'
+    return result
+
+
 def _probe_config(cfg):
     """Training as configured, minus what is not training: one checkpoint, a short
     evaluation and a warmup just long enough to start updates. total_steps is kept,

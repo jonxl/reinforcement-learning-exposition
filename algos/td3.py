@@ -277,7 +277,7 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
     actor_opt, critic_opt = NumpyAdam(actor, cfg.lr, maximize=True), NumpyAdam(critic, cfg.lr, maximize=True)
     replay = Replay(M, n, m, cfg.total_steps, L)
     alive = np.ones(M, dtype=bool)
-    x0 = np.tile(problem.x0, (M, 1))
+    x0 = envs.initial_states(problem, M)
     x = x0.copy()
 
     checkpoints = set(np.linspace(0, cfg.total_steps, cfg.n_checkpoints + 1).astype(int).tolist())
@@ -591,7 +591,7 @@ def train_nn(problem: envs.Problem, seeds: np.ndarray, cfg: NNConfig) -> dict:
     actor_opt, critic_opt = TorchAdam(actor, cfg.lr), TorchAdam(critics, cfg.lr)
     replay = Replay(M, n, m, cfg.total_steps, L)
     alive = np.ones(M, dtype=bool)
-    x0 = np.tile(problem.x0, (M, 1))
+    x0 = envs.initial_states(problem, M)
     x = x0.copy()
 
     def tensor(a: np.ndarray) -> torch.Tensor:

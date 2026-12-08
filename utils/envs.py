@@ -782,6 +782,73 @@ EVAL_HORIZON = 5000  # gamma^5000 ~ 1e-22 at gamma = 0.99: truncation is negligi
 BLOWUP = 1e12  # a state this large counts as divergence: cost +inf, gap 1
 
 
+class MixedProblem:
+    """Problems of one shape trained as one batch: seed i belongs to ``problems[owner[i]]``.
+
+    Batched calls take rows in seed-major order, the same number per seed (PPO: n_envs per seed),
+    and hand every problem only its own rows, so each seed sees exactly the problem it would see
+    alone. ``x0`` and ``J_star`` are per seed.
+    """
+
+    def __init__(self, problems, owner):
+        self.problems = list(problems)
+        self.owner = np.asarray(owner, dtype=np.int64)
+        first = self.problems[0]
+        for other in self.problems[1:]:
+            if (other.n_state, other.n_control, other.gamma) != (first.n_state, first.n_control, first.gamma):
+                raise ValueError('mixed problems need the same state, control and discount')
+            if getattr(other, 'action_bound', None) != getattr(first, 'action_bound', None):
+                raise ValueError('mixed problems need the same action bound')
+        if any(hasattr(p, 'cost_tail_bound') for p in self.problems):
+            raise ValueError('problems with an evaluation tail bound are not mixed')
+        if self.owner.ndim != 1 or self.owner.min() < 0 or self.owner.max() >= len(self.problems):
+            raise ValueError('owner must give a problem index per seed')
+        self.gamma, self.n_state, self.n_control = first.gamma, first.n_state, first.n_control
+        if hasattr(first, 'action_bound'):
+            self.action_bound = first.action_bound
+
+    def subset(self, seed_indices):
+        """The same problems for the selected seeds, in that order."""
+        return MixedProblem(self.problems, self.owner[np.asarray(seed_indices, dtype=np.int64)])
+
+    def members(self, rows):
+        """(problem, row mask) for every problem present among ``rows`` seed-major rows."""
+        if rows % len(self.owner):
+            raise ValueError(f'{rows} rows do not divide among {len(self.owner)} seeds')
+        owner = np.repeat(self.owner, rows // len(self.owner))
+        return [(p, owner == i) for i, p in enumerate(self.problems) if np.any(owner == i)]
+
+    @property
+    def x0(self) -> np.ndarray:
+        return np.stack([self.problems[i].x0 for i in self.owner])
+
+    @property
+    def J_star(self) -> np.ndarray:
+        return np.array([self.problems[i].J_star for i in self.owner], dtype=float)
+
+    def dynamics(self, x: np.ndarray, u: np.ndarray) -> np.ndarray:
+        out = np.empty((len(x), self.n_state))
+        for problem, rows in self.members(len(x)):
+            out[rows] = problem.dynamics(x[rows], u[rows])
+        return out
+
+    def stage_cost(self, x: np.ndarray, u: np.ndarray) -> np.ndarray:
+        out = np.empty(len(x))
+        for problem, rows in self.members(len(x)):
+            out[rows] = problem.stage_cost(x[rows], u[rows])
+        return out
+
+
+def initial_states(problem, rows: int) -> np.ndarray:
+    """x0 for ``rows`` seed-major rows: one shared x0, or one per seed of a mixed problem."""
+    x0 = np.asarray(problem.x0, dtype=float)
+    if x0.ndim == 1:
+        return np.tile(x0, (rows, 1))
+    if rows % len(x0):
+        raise ValueError(f'{rows} rows do not divide among {len(x0)} seeds')
+    return np.repeat(x0, rows // len(x0), axis=0)
+
+
 class Problem(Protocol):
     """What an environment specification must provide. Arrays are batched: x (E, n), u (E, m)."""
 
@@ -838,7 +905,7 @@ class Env:
         self.x = np.zeros((n_envs, self.n_state))
 
     def reset(self) -> np.ndarray:
-        self.x = np.tile(self.problem.x0, (self.n_envs, 1))
+        self.x = initial_states(self.problem, self.n_envs)
         return self.x.copy()
 
     def step(self, u: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -858,7 +925,7 @@ class Env:
         and the final state.
         """
         problem = self.problem
-        x = np.tile(problem.x0, (self.n_envs, 1))
+        x = initial_states(problem, self.n_envs)
         J = np.zeros(self.n_envs)
         alive = np.ones(self.n_envs, dtype=bool)
         discount = 1.0
@@ -894,7 +961,9 @@ def rollout_unstable(ev: dict[str, np.ndarray], problem: Problem) -> np.ndarray:
     The rollout version of "closed loop unstable", for policies and problems without an eigenvalue test.
     """
     late = np.abs(ev["states"][-100:]).max(axis=(0, 2))
-    return ev["diverged"] | (late > np.abs(problem.x0).max() + 1e-12)
+    x0 = np.asarray(problem.x0)
+    bound = np.abs(x0).max() if x0.ndim == 1 else np.abs(initial_states(problem, len(late))).max(axis=1)
+    return ev["diverged"] | (late > bound + 1e-12)
 
 
 def score_policy(problem: Problem, policy: Callable[[np.ndarray], np.ndarray], n_envs: int,
@@ -924,6 +993,14 @@ def score_gains(problem: Problem, K: np.ndarray, horizon: int = EVAL_HORIZON, *,
     the eigenvalue test; on any other problem both come from a long deterministic rollout.
     """
     K = np.asarray(K, dtype=float)
+    if isinstance(problem, MixedProblem):
+        # Each problem scores its own seeds with its own method (exact for LQR).
+        seeds = np.arange(len(K)) if seed_indices is None else np.asarray(seed_indices)
+        mixed = problem if seed_indices is None else problem.subset(seed_indices)
+        gaps, unstable = np.empty(len(K)), np.empty(len(K), dtype=bool)
+        for member, rows in mixed.members(len(K)):
+            gaps[rows], unstable[rows] = score_gains(member, K[rows], horizon, seed_indices=seeds[rows])
+        return gaps, unstable
     if isinstance(problem, LQRProblem):
         gaps = np.array([problem.gap(k) for k in K], dtype=float)
         unstable = np.array([not problem.is_stable(k) for k in K], dtype=bool)

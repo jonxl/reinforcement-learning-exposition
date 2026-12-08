@@ -118,6 +118,38 @@ def test_ppo_seed_result_independent_of_batch_on_the_nonlinear_problem():
     assert together["gaps"][2] == pytest.approx(alone["gaps"][0])
 
 
+def test_mixed_problem_gives_every_seed_its_own_problem():
+    a, b = envs.nlqr(0.99, k=1.0), envs.nlqr(0.99, k=3.0, x0=[0.5, 1.0])
+    mixed = envs.MixedProblem([a, b], [0, 1, 1])
+    rng = np.random.default_rng(0)
+    x, u = rng.normal(size=(6, 2)), rng.normal(size=(6, 1))  # 2 rows per seed, seed-major
+    rows = {0: [0, 1], 1: [2, 3, 4, 5]}
+    for i, p in enumerate((a, b)):
+        assert np.array_equal(mixed.dynamics(x, u)[rows[i]], p.dynamics(x[rows[i]], u[rows[i]]))
+        assert np.array_equal(mixed.stage_cost(x, u)[rows[i]], p.stage_cost(x[rows[i]], u[rows[i]]))
+    assert np.array_equal(envs.initial_states(mixed, 6), np.stack([a.x0, a.x0, b.x0, b.x0, b.x0, b.x0]))
+    assert np.array_equal(mixed.J_star, [a.J_star, b.J_star, b.J_star])
+    K = a.K_star[None] + rng.normal(scale=0.05, size=(3, 1, 2))
+    gaps, _ = envs.score_gains(mixed, K, 500)
+    assert gaps[0] == envs.score_gains(a, K[:1], 500)[0][0]
+    assert np.array_equal(gaps[1:], envs.score_gains(b, K[1:], 500)[0])
+    some, _ = envs.score_gains(mixed, K[[0, 2]], 500, seed_indices=[0, 2])
+    assert np.array_equal(some, gaps[[0, 2]])
+    with pytest.raises(ValueError):
+        envs.MixedProblem([a, envs.scalar_nlqr(0.99)], [0, 1])
+
+
+def test_ppo_seeds_of_mixed_problems_train_as_if_alone():
+    a, b = envs.nlqr(0.99, k=1.0), envs.nlqr(0.99, k=3.0)
+    cfg = ppo.LGConfig(total_steps=2 * 250 * 8, n_checkpoints=2, eval_horizon=500)
+    s = seeds.draw_seeds(4, master_seed=4)
+    mixed = ppo.train_lg(envs.MixedProblem([a, b], [0, 0, 1, 1]), s, cfg)
+    for p, part in ((a, slice(0, 2)), (b, slice(2, 4))):
+        alone = ppo.train_lg(p, s[part], cfg)
+        assert np.array_equal(mixed["gaps"][part], alone["gaps"])
+        assert np.array_equal(mixed["gains"][part], alone["gains"])
+
+
 def test_monte_carlo_table_handles_two_states():
     prob = envs.nlqr(0.99)
     cfg = mc.Config(total_steps=2_000, horizon=100, n_checkpoints=1, eval_horizon=300, n_bins=11)
