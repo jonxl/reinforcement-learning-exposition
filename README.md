@@ -1,5 +1,7 @@
 # reinforcement-learning-exposition
 
+DDPG (Lillicrap et al. 2015) is available as `ddpg-nn` (alias `ddpg`) for NLQR and
+`ddpg-lg` for LQR; see [DDPG](docs/ddpg.md). Like `sac-lg`, select them explicitly.
 Structured SAC is available as `sac-lg` for LQR comparisons; see
 [the SAC adaptation and matched protocol](docs/sac-lqr.md). Select it explicitly;
 existing comparison defaults are unchanged, and neural SAC/NLQR is not yet implemented.

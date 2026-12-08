@@ -186,7 +186,7 @@ def cmd_devices(args):
     if not any(entry['usable'] for entry in info['devices']):
         print('Neural algorithms will use CPU. NVIDIA needs CUDA PyTorch; AMD needs ROCm '
               'PyTorch plus a supported GPU/OS/driver. Apple MPS and Intel XPU are not enabled.')
-    print('Neural seed batches: ppo-nn, td3-nn, td-mpc2-nn. '
+    print('Neural seed batches: ppo-nn, td3-nn, td-mpc2-nn, ddpg-nn. '
           'Structured variants and Monte Carlo use CPU.')
 
 
@@ -351,7 +351,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("suite", help="generate exact NLQR problems and benchmark neural PPO and Monte Carlo")
     p.add_argument("--algos", nargs="+", choices=sorted(rollouts.ALGO_CHOICES),
                    default=list(rollouts.DEFAULT_BENCHMARK_ALGOS),
-                   help="default: ppo-nn monte_carlo; add td-mpc2-nn, ppo-lg, td3-lg or td3-nn to compare variants")
+                   help="default: ppo-nn monte_carlo; add td-mpc2-nn, ppo-lg, td3-lg, td3-nn or ddpg-nn to compare variants")
     p.add_argument("--training-profile", choices=["suite", "matched"], default="suite",
                    help="suite: steps multiple of 512; matched: same presets as matched-lq, multiple of 2000")
     p.add_argument("--no-lqr-reference", action="store_true", help="run only the generated NLQR problems")

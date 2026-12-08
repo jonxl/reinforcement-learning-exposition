@@ -152,6 +152,9 @@ parameters and exact references.
 | `td-mpc2-nn` | Neural encoder, dynamics, cost model, actor prior, and distributional critics | Yes | Yes |
 | `td3-lg` | Deterministic linear actor and twin quadratic-feature critics (TD3) | Yes | Yes |
 | `td3-nn` | Deterministic neural actor (`b·tanh`) and twin neural critics, the paper's 400-300 ReLU networks (TD3) | Yes | Yes |
+| `ddpg-nn` | Deterministic neural actor (`b·tanh`) and one neural critic with batch normalization, the paper's 400-300 ReLU networks and Ornstein–Uhlenbeck exploration (DDPG); select explicitly | Yes | Yes |
+| `ddpg-lg` | Deterministic linear actor and one quadratic-feature critic (DDPG); LQR only; select explicitly | Yes | No |
+| `sac-lg` | Linear-location Gaussian actor and twin quadratic soft-Q critics (SAC); LQR only; select explicitly | Yes | No |
 | `td-mpc2-lg` | Vector linear dynamics, quadratic cost/twin critics and a linear-Gaussian prior | Yes | Yes |
 
 The TD-MPC2 variants are project adaptations, not exact upstream reproductions.
