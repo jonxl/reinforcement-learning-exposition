@@ -143,7 +143,7 @@ def estimate_batch(algo, problem, cfg, count, device):
     neural = algo.endswith('-nn')
     host = GiB if neural else 512*MiB
     tensor = 0
-    if algo.startswith('td3'):
+    if algo.startswith(('td3', 'sac')):
         length = cfg.episode_length
         episodes = (cfg.total_steps+length-1)//length
         host += 8*count*episodes*((length+1)*n+length*(m+1))
