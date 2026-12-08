@@ -13,6 +13,14 @@
 *.blg
 *.bcf
 *.run.xml
+# Beamer navigation, outline and verbatim files.
+*.nav
+*.snm
+*.vrb
+
+# Office lock files, created while a .pptx/.docx is open (LibreOffice, Microsoft Office).
+.~lock.*#
+~$*
 
 # Python / uv
 .venv/
