@@ -24,7 +24,7 @@ def test_start_resume_and_rebuild(tmp_path, monkeypatch):
     assert len(jobs) == 47  # seven LQR algorithms and four on each of ten NLQRs
     assert (gpu, cpu) == (10, 4)
     assert all(j['n_seeds'] == 256 and j['overrides']['total_steps'] == 1_000_000 for j in jobs)
-    assert all(j['seed_batch_size'] == 32 and j['resume'] for j in jobs)
+    assert all(j['seed_batch_size'] == 'auto' and j['resume'] for j in jobs)
     assert all('-lg' not in j['algo_name'] for j in jobs if j['problem_name'] == 'nlqr_energy')
     saved = {p: p.read_bytes() for p in root.glob('*/problems.json')}
     with pytest.raises(FileExistsError):
@@ -42,6 +42,42 @@ def test_start_resume_and_rebuild(tmp_path, monkeypatch):
     args.func(args)
     assert len(jobs_seen) == 2 and len(reports) == 3
     assert reports[-1] == ([root/'lqr', root/'nlqr'], root/'report')
+
+
+def test_seeds_and_steps_are_saved_and_enforced(tmp_path, monkeypatch):
+    root = tmp_path/'comparison'
+    jobs_seen = []
+    monkeypatch.setattr(scheduling, 'run_comparison_jobs',
+                        lambda jobs, gpu, cpu: jobs_seen.append(jobs))
+    monkeypatch.setattr(benchmarks, 'comparison_report', lambda *args, **kwargs: None)
+    parser = build_parser()
+    args = parser.parse_args(['compare-all', str(root), '--cpu', '--groups', 'nlqr', '--algos', 'ppo-nn',
+                              '--seeds', '1000', '--steps', '2000', '--seed-batch-size', '32'])
+    args.func(args)
+    jobs = jobs_seen[-1]
+    assert len(jobs) == 10
+    assert all(j['n_seeds'] == 1000 and j['overrides']['total_steps'] == 2000 for j in jobs)
+    assert all(j['seed_batch_size'] == 32 for j in jobs)
+    saved = json.loads((root/'comparison.json').read_text())
+    assert (saved['seeds'], saved['steps_per_seed']) == (1000, 2000)
+    args = parser.parse_args(['resume', str(root), '--cpu'])
+    args.func(args)
+    assert all(j['n_seeds'] == 1000 and j['seed_batch_size'] == 'auto' for j in jobs_seen[-1])
+    with pytest.raises(ValueError, match='started with 1000 seeds'):
+        args = parser.parse_args(['resume', str(root), '--cpu', '--seeds', '256'])
+        args.func(args)
+
+
+def test_steps_must_be_whole_rollouts(tmp_path):
+    with pytest.raises(ValueError, match='multiple of 2000'):
+        continuation.comparison(tmp_path/'short', steps=100)
+    assert not (tmp_path/'short').exists()
+
+
+def test_auto_batch_size_needs_shared_queue():
+    from utils import rollouts
+    with pytest.raises(ValueError, match='shared comparison queue'):
+        rollouts.run('ppo-nn', 'lqr', 2, seed_batch_size='auto')
 
 
 def test_resume_rejects_unrelated_directory(tmp_path):

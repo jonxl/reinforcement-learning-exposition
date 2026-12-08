@@ -2,19 +2,38 @@
 
 from collections import OrderedDict, deque
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED
-from dataclasses import replace
+from dataclasses import asdict, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Event, RLock, Thread
+from threading import Event, Lock, RLock, Thread
 import multiprocessing as mp
 import gc
+import json
 import os
 import signal
 import time
 import traceback
 
+import numpy as np
+
 from utils import envs, gpu, optim, resources, rollouts
 from utils.progress import ComparisonProgress
+
+# Live compute probe: before a GPU batch starts, train throwaway seeds briefly next to
+# whatever already runs and measure the device's total seed-steps per second.
+PROBE_SETTLE = 5.    # seconds skipped after the probe's first training step
+PROBE_WINDOW = 10.   # seconds measured
+PROBE_GAIN = 1.1     # more work must raise total throughput by at least 10%
+STEADY_WAIT = 30.    # longest wait for running batches to leave warmup before measuring
+# Batch sizes earlier runs chose, per GPU model and configuration: the next run's probe starts there.
+PROBE_SIZES = Path(os.environ.get('XDG_CACHE_HOME', Path.home()/'.cache'))/'rl-exposition'/'probe_sizes.json'
+
+
+def _load_sizes():
+    try:
+        return {k: int(v) for k, v in json.loads(PROBE_SIZES.read_text()).items()}
+    except (OSError, ValueError, AttributeError):
+        return {}  # No file yet, or unreadable: probe from the first size.
 
 
 def _worker_main(connection, path, device, compile_threads):
@@ -47,6 +66,7 @@ def _worker_main(connection, path, device, compile_threads):
                 break
             function, args = command
             try:
+                gpu.reset_peak(device)  # The next published peak belongs to this batch.
                 result = function(*args)
                 connection.send(('result', result))
                 del result
@@ -75,7 +95,8 @@ class Worker:
         self.future = None
         self.compatibility = None
         self.baseline = resources.MemoryNeed(0)
-        self.idle_since = self.started = time.monotonic()
+        self.peak_ram = 0  # Highest sampled PSS during the current batch.
+        self.idle_since = self.started = self.batch_started = time.monotonic()
         self.startup_seconds = None
         context = mp.get_context('spawn')
         self.connection, child = context.Pipe()
@@ -135,6 +156,8 @@ class Worker:
     def submit(self, function, args, compatibility=None):
         self.future = Future()
         self.compatibility = compatibility
+        self.peak_ram = 0
+        self.batch_started = time.monotonic()
         if self.state != 'starting':
             self.state = 'running'
         self.connection.send((function, args))
@@ -221,6 +244,13 @@ class SharedBatchQueue:
         self.workers_per_gpu = workers_per_gpu
         self.cpu_workers = cpu_workers
         self.resources = resources
+        self.costs = {}  # (algorithm, configuration, problem size, device) -> measured SeedCost
+        self.heartbeats = {}  # worker path -> (device, deque of (time, cumulative seed-steps))
+        self.probe_locks = {}  # device -> Lock: one probe at a time per GPU
+        self.sizes = {}  # same key -> batch size the last probe chose (next probe starts there)
+        self.saved_sizes = _load_sizes()  # GPU model + configuration -> size chosen in earlier runs
+        self.batches_done = 0  # real batches finished; waiting jobs re-probe when it changes
+        self.probe_log = []
         self.needs = {}
         self.assignments = {}
         self.queued_at = {}
@@ -259,6 +289,14 @@ class SharedBatchQueue:
                     for worker in pool.workers:
                         if worker.state == 'idle' and now-worker.idle_since >= self.idle_timeout:
                             worker.retire()
+                        elif worker.state == 'running':
+                            worker.peak_ram = max(worker.peak_ram, resources.process_tree_memory(worker.process.pid))
+                        if worker.state != 'stopped':
+                            record = resources.worker_record(worker.path)
+                            if 'seed_steps' in record:
+                                _, samples = self.heartbeats.setdefault(worker.path, (pool.device, deque(maxlen=900)))
+                                if not samples or record['time'] > samples[-1][0]:
+                                    samples.append((record['time'], record['seed_steps']))
                 for device in list(self.pending):
                     self._dispatch(device)
                 self._show_resources()
@@ -438,45 +476,278 @@ class SharedBatchQueue:
             self.activities.pop(result, None)
             self._changed()
 
-    def run(self, algo, problem, gamma, params, chunks, cfg, devices, progress, completed):
-        jobs = iter(enumerate(chunks))
+    def _learn(self, key, worker, count):
+        """Record what a finished batch really used: fixed worker RAM, RAM and VRAM per seed."""
+        record = resources.worker_record(worker.path)
+        # Fixed RAM is measured after the batch: CUDA/PyTorch libraries load during the
+        # first batch, so the start-up PSS would count them as per-seed memory.
+        settled = resources.process_tree_memory(worker.process.pid)
+        if not count or not worker.peak_ram or not settled:
+            return  # No complete observation (e.g. a batch shorter than one sample).
+        observed = resources.SeedCost(
+            ram_fixed=settled,
+            ram_seed=max(0, worker.peak_ram-settled)//count,
+            gpu_seed=record.get('gpu_peak_reserved', 0)//count)
+        known = self.costs.get(key)
+        # Keep the largest observation: a later batch may meet memory an earlier one did not.
+        self.costs[key] = observed if known is None else resources.SeedCost(
+            *(max(a, b) for a, b in zip((known.ram_fixed, known.ram_seed, known.gpu_seed),
+                                        (observed.ram_fixed, observed.ram_seed, observed.gpu_seed))))
+
+    @staticmethod
+    def _steps_at(samples, t):
+        """Cumulative seed-steps of one worker at time t, interpolated between its own heartbeats."""
+        if t <= samples[0][0]:
+            return samples[0][1]
+        if t >= samples[-1][0]:
+            return samples[-1][1]
+        for (t0, s0), (t1, s1) in zip(samples, list(samples)[1:]):
+            if t0 <= t <= t1:
+                return s0+(s1-s0)*(t-t0)/max(t1-t0, 1e-9)
+        return samples[-1][1]
+
+    def _rate(self, device, start, end, exclude=()):
+        """Total seed-steps per second on a device over [start, end], from worker heartbeats."""
+        with self.lock:
+            series = [list(samples) for path, (dev, samples) in self.heartbeats.items()
+                      if dev == device and path not in exclude and samples]
+        steps = sum(self._steps_at(s, end)-self._steps_at(s, start) for s in series)
+        return steps/max(end-start, 1e-9)
+
+    def _wait_steady(self, device):
+        """Measure a baseline only once running batches are past start-up and warmup."""
+        deadline = time.monotonic()+STEADY_WAIT
+        window = PROBE_WINDOW
+        while time.monotonic() < deadline and not self.stopped.is_set():
+            now = time.monotonic()
+            with self.lock:
+                pool = self.pools.get(device)
+                running = [(w.path, w.batch_started) for w in (pool.workers if pool else []) if w.state == 'running']
+            steady = True
+            for path, started in running:
+                if now-started < 2*window:
+                    steady = False
+                    break
+                with self.lock:
+                    samples = list(self.heartbeats.get(path, (None, ()))[1])
+                if not samples:
+                    steady = False
+                    break
+                recent = self._steps_at(samples, now)-self._steps_at(samples, now-window)
+                before = self._steps_at(samples, now-window)-self._steps_at(samples, now-2*window)
+                if recent <= 0 or abs(recent-before) > .2*max(recent, before):
+                    steady = False
+                    break
+            if steady:
+                return
+            time.sleep(1)
+
+    def _fits(self, need, device):
+        try:
+            return self.resources.check(need, device).allowed
+        except (OSError, RuntimeError):
+            return False
+
+    def _probe_total(self, device, task, n, need):
+        """Run a probe of n throwaway seeds; return (total, probe, others) seed-steps per second."""
+        algo, problem, gamma, params, worker_cfg, label, problem_id = task
+        future = self._submit(device, rollouts._probe_chunk,
+            (algo, problem, gamma, params, np.arange(n, dtype=np.int64), worker_cfg, PROBE_SETTLE, PROBE_WINDOW),
+            problem=f'{problem_id} probe', activity=(label, n, device), need=need)
+        try:
+            measured = future.result()
+        finally:
+            with self.lock:
+                worker = self.assignments.get(future)
+            self._saved(future)
+        time.sleep(1.5)  # Let other workers publish heartbeats past the probe's window.
+        start, end = measured['start'], measured['end']
+        own = measured['steps']/max(end-start, 1e-9)
+        others = self._rate(device, start, end, exclude={worker.path} if worker else set())
+        return own+others, own, others
+
+    @staticmethod
+    def _saved_key(key):
+        """The size key with the device replaced by its GPU model, valid across runs."""
+        try:
+            name = gpu.torch.cuda.get_device_name(key[-1])
+        except (RuntimeError, AssertionError, ValueError, AttributeError):
+            name = key[-1]
+        return json.dumps([name, *key[:-1]])
+
+    def _remember_size(self, key, size):
+        with self.lock:
+            self.saved_sizes[self._saved_key(key)] = size
+            try:
+                PROBE_SIZES.parent.mkdir(parents=True, exist_ok=True)
+                temporary = PROBE_SIZES.with_suffix(f'.{os.getpid()}.tmp')
+                temporary.write_text(json.dumps({**_load_sizes(), **self.saved_sizes}, indent=1))
+                temporary.replace(PROBE_SIZES)
+            except OSError:
+                pass  # Remembering is an optimization; the run itself is unaffected.
+
+    def _choose_size(self, device, task, key, first, most, need_for):
+        """Seeds for the next batch on device: grow while total throughput still rises.
+        0 means the device is saturated (or out of workers/memory) right now."""
+        # The caller holds the device's probe lock until the chosen batch is queued.
+        with self.lock:
+            if self.active.get(device, 0) >= self.workers_per_gpu:
+                return 0
+            # Queued batches count: they will share the device once admitted.
+            running = self.active.get(device, 0)+sum(len(q) for q in self.pending.get(device, {}).values())
+        if running:
+            self._wait_steady(device)
+        now = time.monotonic()
+        base = self._rate(device, now-PROBE_WINDOW, now) if running else 0.
+        start = self.sizes.get(key) or self.saved_sizes.get(self._saved_key(key), first)
+        n = min(max(start, first), most)
+        best, best_total = 0, base
+        while not self.stopped.is_set():
+            with self.lock:
+                need = need_for(n)
+            if (best or running) and need is not None and not self._fits(need, device):
+                break  # Memory, not compute, is the limit for this size.
+            total, own, others = self._probe_total(device, task, n, need)
+            entry = dict(label=task[5], device=device, seeds=n, base=round(base), total=round(total),
+                         probe=round(own), others=round(others), time=time.monotonic())
+            self.probe_log.append(entry)
+            if self.display is None or not self.display.console.is_terminal:
+                print(f'{task[5]}: probe {n} seeds on {device}: total {total:.0f} seed-steps/s '
+                      f'(others {others:.0f}, before {base:.0f})', flush=True)
+            gained = total > 0 if not (best or running) else total >= PROBE_GAIN*best_total
+            if not gained:
+                break
+            best, best_total = n, total
+            if n >= most:
+                break
+            n = min(2*n, most)
+        if best:
+            self.sizes[key] = best
+            if best >= most:  # Capped by the job's seeds: only a lower bound for the GPU.
+                best_known = max(best, self.saved_sizes.get(self._saved_key(key), 0))
+                self._remember_size(key, best_known)
+            else:
+                self._remember_size(key, best)
+        return best
+
+    def run(self, algo, problem, gamma, params, chunks, cfg, devices, progress, completed, grow=True):
+        """Train chunks; grow=True lets the probe join chunks into bigger GPU batches,
+        grow=False keeps every batch exactly one chunk (a fixed --seed-batch-size)."""
+        items = deque(enumerate(chunks))
         pending = {}
         problem_id = progress.label.rsplit(':', 1)[0]
         instance = envs.make_problem(problem,gamma,**params)
+        settings = json.dumps({k: v for k, v in asdict(cfg).items() if k != 'device'}, sort_keys=True, default=str)
 
-        def submit():
-            item = next(jobs, None)
-            if item is None:
-                return
-            index, chunk = item
+        def context(device):
+            worker_cfg = replace(cfg, device=device) if hasattr(cfg, 'device') else cfg
+            return worker_cfg, (algo, settings, instance.n_state, instance.n_control, device)
+
+        def need_for(key, worker_cfg, device, count, lone):
+            """Called with the lock held: measured memory if known, else the conservative estimate."""
+            if self.resources is None:
+                return None
+            cost = self.costs.get(key)
+            if cost is not None:
+                return resources.measured_batch(cost, count, device)
+            need = resources.estimate_batch(algo, instance, worker_cfg, count, device)
+            if lone:
+                # A lone chunk whose estimate exceeds the machine runs alone instead of never.
+                try:
+                    need = resources.cap_unmeasured(need, resources.read_snapshot(device))
+                except (OSError, RuntimeError):
+                    pass
+            return need
+
+        def launch(device, size):
+            worker_cfg, key = context(device)
+            group = [items.popleft()]
+            while items and sum(len(c) for _, c in group)+len(items[0][1]) <= size:
+                group.append(items.popleft())
             with self.lock:
-                device = self._choose_device(devices)
-                worker_cfg = replace(cfg, device=device) if hasattr(cfg, 'device') else cfg
-                future = self._submit(device, rollouts._run_chunk,
-                    (algo, problem, gamma, params, chunk, worker_cfg), problem=problem_id,
-                    activity=(progress.label, len(chunk), device),
-                    need=resources.estimate_batch(algo,instance,worker_cfg,len(chunk),device) if self.resources is not None else None)
-            pending[future] = (index, chunk)
+                need = need_for(key, worker_cfg, device, sum(len(c) for _, c in group), len(group) == 1)
+                # Memory may have changed since the probe: return chunks that no longer fit.
+                while len(group) > 1 and need is not None and not self._fits(need, device):
+                    items.appendleft(group.pop())
+                    need = need_for(key, worker_cfg, device, sum(len(c) for _, c in group), len(group) == 1)
+            seeds = np.concatenate([chunk for _, chunk in group])
+            future = self._submit(device, rollouts._run_chunk,
+                (algo, problem, gamma, params, seeds, worker_cfg), problem=problem_id,
+                activity=(progress.label, len(seeds), device), need=need)
+            pending[future] = (group, key)
 
-        # Each GPU run contributes one ready batch. CPU jobs may contribute more
-        # to keep the CPU pool busy even when only one baseline remains.
-        for _ in range(min(len(chunks), self.cpu_workers if devices == ['cpu'] else 1)):
-            submit()
-        while pending:
+        def fill():
+            """Launch batches until more work would not raise the device's throughput."""
+            while items and not self.stopped.is_set():
+                with self.lock:
+                    device = self._choose_device(devices)
+                first = len(items[0][1])
+                if device == 'cpu' or self.resources is None or not grow:
+                    # Fixed batches: one chunk each. On GPU each problem keeps one batch ready and
+                    # the device queue admits them across problems by worker limit and memory.
+                    limit = self.cpu_workers if devices == ['cpu'] else 1
+                    if len(pending) >= limit:
+                        return
+                    launch(device, first)
+                    continue
+                worker_cfg, key = context(device)
+                most = sum(len(c) for _, c in items)
+                task = (algo, problem, gamma, params, worker_cfg, progress.label, problem_id)
+                with self.lock:
+                    probe_lock = self.probe_locks.setdefault(device, Lock())
+                with probe_lock:  # Held until the batch is queued, so the next probe sees it.
+                    try:
+                        size = self._choose_size(device, task, key, first, most,
+                            lambda n: need_for(key, worker_cfg, device, n, n <= first))
+                    except Exception as error:  # A failed probe must not stop training.
+                        print(f'{progress.label}: probe failed ({type(error).__name__}: {error}); '
+                              f'using {first} seeds', flush=True)
+                        size = 0 if pending else first
+                    if size == 0:
+                        with self.lock:
+                            busy = self.active.get(device, 0) > 0 or any(self.pending.get(device, {}).values())
+                        if pending or busy:
+                            return  # Saturated: re-probe after a batch finishes.
+                        size = first  # Nothing runs on the device: always make progress.
+                    launch(device, size)
+
+        fill()
+        seen = self.batches_done
+        while pending or items:
             if self.stopped.is_set():
                 raise RuntimeError('Comparison queue stopped')
+            if not pending:
+                # Saturated by other jobs: wait until any real batch finishes, then re-probe.
+                time.sleep(.5)
+                if self.batches_done != seen:
+                    seen = self.batches_done
+                    fill()
+                continue
             done, _ = wait(pending, timeout=.2, return_when=FIRST_COMPLETED)
             for future in done:
-                index, chunk = pending.pop(future)
+                group, key = pending.pop(future)
                 result = future.result()
-                completed(index, result)
+                sizes = [len(chunk) for _, chunk in group]
+                with self.lock:
+                    worker = self.assignments.get(future)
+                    if worker is not None:
+                        self._learn(key, worker, sum(sizes))
+                # Save the original chunks, so batch folders and resume are unchanged.
+                parts = [result] if len(group) == 1 else rollouts.split_batch(result, sizes)
+                for (index, chunk), part in zip(group, parts):
+                    completed(index, part)
                 self._saved(future)
-                progress.complete_batch(index, chunk)
+                with self.lock:
+                    self.batches_done += 1
+                for index, chunk in group:
+                    progress.complete_batch(index, chunk)
                 count = int(progress.bars.tasks[0].completed)
                 self.restored(progress.label, count)
                 if self.display is None or not self.display.console.is_terminal:
                     print(f'{progress.label}: {count}/{progress.total} seeds saved', flush=True)
-                submit()
+            if done or self.batches_done != seen:
+                seen = self.batches_done
+                fill()
 
     def abort(self):
         with self.lock:

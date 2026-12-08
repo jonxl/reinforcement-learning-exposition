@@ -190,6 +190,19 @@ def cmd_devices(args):
           'Structured variants and Monte Carlo use CPU.')
 
 
+def seed_batch_size(value):
+    """A positive seed count per batch, or 'auto' (shared queue: the throughput probe chooses)."""
+    if value == 'auto':
+        return value
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError("expected a positive integer or 'auto'")
+    return number
+
+
 def add_device_args(parser, seed_batch_help=None):
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--cpu', dest='device', action='store_const', const='cpu',
@@ -202,7 +215,7 @@ def add_device_args(parser, seed_batch_help=None):
     parser.add_argument("--max-gpu-batches", "--workers-per-gpu", dest="workers_per_gpu",
                         type=int, default=1, metavar="N",
                         help="maximum simultaneous seed batches per GPU (default: %(default)s)")
-    parser.add_argument('--seed-batch-size', type=int, default=None,
+    parser.add_argument('--seed-batch-size', type=seed_batch_size, default=None,
                         help=seed_batch_help or 'independent seeds per job (GPU default: 1024 for ppo-nn, 256 for td-mpc2-nn); separate from total --seeds')
 
 
@@ -216,7 +229,7 @@ def cmd_comparison(args):
     comparison(args.root, resume=args.command == 'resume', device=args.device,
                seed_batch_size=args.seed_batch_size, workers_per_gpu=args.workers_per_gpu,
                cpu_workers=args.cpu_workers, algorithms=args.algos, groups=args.groups,
-               saved_config=args.saved_config)
+               saved_config=args.saved_config, seeds=args.seeds, steps=args.steps)
 
 
 def cmd_inspect(args):
@@ -266,15 +279,20 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         p = sub.add_parser(command, help=help_text)
         p.add_argument('root', help='comparison output directory')
-        add_device_args(p, seed_batch_help='independent seeds per problem/algorithm batch (default: 32)')
+        add_device_args(p, seed_batch_help="'auto' (default): the throughput probe sizes GPU batches from 32-seed pieces; "
+                    "a number N: every batch is exactly N seeds, no probe")
         p.add_argument('--cpu-workers', type=int, default=4)
+        p.add_argument('--seeds', type=int, default=None,
+                       help='total seeds per problem and algorithm (compare-all default: 256; resume uses the saved value)')
+        p.add_argument('--steps', type=int, default=None,
+                       help='training steps per seed (compare-all default: 1,000,000; resume uses the saved value)')
         p.add_argument('--algos', nargs='+', choices=sorted(rollouts.ALGO_CHOICES),
                        help='run only these algorithms; resume preserves saved data for other algorithms')
         p.add_argument('--groups', nargs='+', choices=['lqr', 'nlqr'],
                        help='select problem groups; nlqr queues all ten nonlinear problems')
         p.add_argument('--saved-config', action='store_true',
                        help='resume PPO-NN using the consistent configuration stored in its completed batches')
-        p.set_defaults(func=cmd_comparison, workers_per_gpu=10, seed_batch_size=32)
+        p.set_defaults(func=cmd_comparison, workers_per_gpu=10, seed_batch_size='auto')
     p = sub.add_parser('inspect', help='show saved comparison progress without training')
     p.add_argument('root')
     p.set_defaults(func=cmd_inspect)
@@ -283,10 +301,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument('source')
     p.add_argument('destination')
     p.add_argument('--inspect', action='store_true', help='list saved seeds without copying or training')
-    add_device_args(p, seed_batch_help='independent seeds per problem/algorithm batch (default: 32)')
+    add_device_args(p, seed_batch_help="'auto' (default): the throughput probe sizes GPU batches from 32-seed pieces; "
+                    "a number N: every batch is exactly N seeds, no probe")
     p.add_argument('--cpu-workers', type=int, default=4, help='active CPU seed batches across all problems (default: 4)')
-    p.set_defaults(func=cmd_continue_comparison, workers_per_gpu=10, seed_batch_size=32)
-    p.description = 'All LQR/NLQR problems feed a shared batch queue. Memory-aware admission: 32 seeds per batch, at most 10 batches per GPU and 4 CPU batches.'
+    p.set_defaults(func=cmd_continue_comparison, workers_per_gpu=10, seed_batch_size='auto')
+    p.description = ('All LQR/NLQR problems feed a shared batch queue. With --seed-batch-size auto (default) a short probe doubles each GPU batch from 32 seeds '
+                     'while total throughput rises by 10%, within measured memory; at most 10 batches per GPU and 4 CPU batches. '
+                     'Chosen sizes are remembered per GPU model in ~/.cache/rl-exposition/probe_sizes.json.')
 
     p = sub.add_parser('devices', help='inspect PyTorch, GPU runtime and batched kernel support')
     p.set_defaults(func=cmd_devices)

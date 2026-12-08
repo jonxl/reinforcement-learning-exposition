@@ -10,6 +10,30 @@ import torch
 
 SUCCESS_THRESHOLDS = (0.01, 0.05, 0.10)
 _current = ContextVar('benchmark_telemetry', default=None)
+# Process-wide, never reset: seed-steps trained so far. The worker heartbeat thread
+# publishes it, so the scheduler can measure total throughput on a device.
+_seed_steps = 0
+_probe = None  # Active compute probe (see probing), or None during real training.
+
+
+class ProbeFinished(BaseException):
+    """Ends a throughput probe from inside any training loop (not an Exception, so never swallowed)."""
+
+
+def seed_steps():
+    return _seed_steps
+
+
+@contextmanager
+def probing(settle, window, min_calls=8):
+    """Time steady training: skip `settle` seconds after the first step, then measure `window` seconds."""
+    global _probe
+    _probe = dict(settle=settle, window=window, min_calls=min_calls,
+                  first=None, start=None, start_steps=0, calls=0, end=None, steps=0)
+    try:
+        yield _probe
+    finally:
+        _probe = None
 
 
 class Measurements:
@@ -137,9 +161,28 @@ def observe(evaluation, indices=None, streams=1):
 
 
 def interactions(count, alive):
+    global _seed_steps
+    alive = np.asarray(alive,dtype=np.int64)
+    _seed_steps += int(alive.sum())*count
     audit = _current.get()
     if audit is not None:
-        audit.active_steps += np.asarray(alive,dtype=np.int64)*count
+        audit.active_steps += alive*count
+    if _probe is not None:
+        _probe_step()
+
+
+def _probe_step():
+    now = time.monotonic()
+    probe = _probe
+    if probe['first'] is None:
+        probe['first'] = now
+    elif probe['start'] is None and now-probe['first'] >= probe['settle']:
+        probe['start'], probe['start_steps'] = now, _seed_steps
+    elif probe['start'] is not None:
+        probe['calls'] += 1
+        if now-probe['start'] >= probe['window'] and probe['calls'] >= probe['min_calls']:
+            probe['end'], probe['steps'] = now, _seed_steps-probe['start_steps']
+            raise ProbeFinished
 
 
 def failure(step, failed, reason):

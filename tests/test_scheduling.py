@@ -75,7 +75,8 @@ def test_continue_cli_worker_default_and_override():
     defaults = parser.parse_args(['continue-comparison','a','b'])
     assert defaults.workers_per_gpu == 10
     assert defaults.cpu_workers == 4
-    assert defaults.seed_batch_size == 32
+    assert defaults.seed_batch_size == 'auto'
+    assert parser.parse_args(['continue-comparison','a','b','--seed-batch-size','32']).seed_batch_size == 32
     assert parser.parse_args(['continue-comparison','a','b','--max-gpu-batches','3']).workers_per_gpu == 3
     assert parser.parse_args(['continue-comparison','a','b','--workers-per-gpu','1']).workers_per_gpu == 1
 

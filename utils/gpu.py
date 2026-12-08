@@ -133,10 +133,18 @@ def memory_available(device):
 def worker_memory(device):
     """Allocator observations for one CUDA/ROCm worker; CPU needs no probing."""
     if device == 'cpu':
-        return dict(gpu_allocated=0, gpu_reserved=0, gpu_peak_allocated=0)
+        return dict(gpu_allocated=0, gpu_reserved=0, gpu_peak_allocated=0, gpu_peak_reserved=0)
     return dict(gpu_allocated=int(torch.cuda.memory_allocated(device)),
                 gpu_reserved=int(torch.cuda.memory_reserved(device)),
-                gpu_peak_allocated=int(torch.cuda.max_memory_allocated(device)))
+                gpu_peak_allocated=int(torch.cuda.max_memory_allocated(device)),
+                gpu_peak_reserved=int(torch.cuda.max_memory_reserved(device)))
+
+
+def reset_peak(device):
+    """Start a new peak measurement, so the next peak belongs to one batch."""
+    # Before CUDA starts in this process the counters are already zero (and resetting raises).
+    if device != 'cpu' and torch.cuda.is_initialized():
+        torch.cuda.reset_peak_memory_stats(device)
 
 
 def release_worker_cache(device):

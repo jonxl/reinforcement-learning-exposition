@@ -70,13 +70,17 @@ def continue_suite(root, device, seed_batch_size=8):
         rollouts.run(**job)
 
 
-def continue_comparison(source, destination, device='auto', inspect_only=False, seed_batch_size=32, workers_per_gpu=10, cpu_workers=4):
+def _check_batch_size(seed_batch_size):
+    if seed_batch_size != 'auto' and (not isinstance(seed_batch_size, int) or seed_batch_size < 1):
+        raise ValueError("seed_batch_size must be a positive integer or 'auto'")
+
+
+def continue_comparison(source, destination, device='auto', inspect_only=False, seed_batch_size='auto', workers_per_gpu=10, cpu_workers=4):
     if cpu_workers < 1:
         raise ValueError('cpu_workers must be positive')
     if workers_per_gpu < 1:
         raise ValueError('workers_per_gpu must be positive')
-    if seed_batch_size < 1:
-        raise ValueError('seed_batch_size must be positive')
+    _check_batch_size(seed_batch_size)
     source, destination = Path(source).resolve(), Path(destination).resolve()
     if source == destination or source in destination.parents or destination in source.parents:
         raise ValueError('Source and continuation must be separate directories')
@@ -162,7 +166,9 @@ def run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_
                 raise ValueError('Saved PPO budget does not match the comparison')
             job['overrides'] = dict(config)
     problem_count = len({job['out_dir'].parent for job in jobs})
-    print(f'Comparison queue: {problem_count} problems eligible; {seed_batch_size} seeds per batch; '
+    batches = ('batch sizes chosen by throughput probe' if seed_batch_size == 'auto'
+               else f'{seed_batch_size} seeds per batch')
+    print(f'Comparison queue: {problem_count} problems eligible; {batches}; '
           f'up to {workers_per_gpu} active batches per GPU and {cpu_workers} CPU batches',flush=True)
     scheduling.run_comparison_jobs(jobs,workers_per_gpu,cpu_workers)
     if algorithms is None and groups is None:
@@ -172,11 +178,20 @@ def run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_
         benchmarks.comparison_report(suites,root/'report'/label,algorithms=algorithms)
 
 
-def comparison(root, *, resume=False, device='auto', seed_batch_size=32,
-               workers_per_gpu=10, cpu_workers=4, algorithms=None, groups=None, saved_config=False):
-    """Start or resume selected algorithms/problem groups in a fixed comparison."""
-    if min(seed_batch_size, workers_per_gpu, cpu_workers) < 1:
-        raise ValueError('Batch size and worker limits must be positive')
+def comparison(root, *, resume=False, device='auto', seed_batch_size='auto',
+               workers_per_gpu=10, cpu_workers=4, algorithms=None, groups=None, saved_config=False,
+               seeds=None, steps=None):
+    """Start or resume selected algorithms/problem groups in a comparison.
+    seeds/steps: total seeds per problem and algorithm, steps per seed (default 256, 1M);
+    resume reuses the values saved by compare-all."""
+    _check_batch_size(seed_batch_size)
+    if min(workers_per_gpu, cpu_workers) < 1:
+        raise ValueError('Worker limits must be positive')
+    if min(seeds or 1, steps or 1) < 1:
+        raise ValueError('seeds and steps must be positive')
+    if steps is not None and steps % 2000:
+        # The matched profile trains whole PPO rollouts (benchmarks.run_suite checks the same).
+        raise ValueError('steps must be a positive multiple of 2000')
     if saved_config and (not resume or list(algorithms or []) != ['ppo-nn']):
         raise ValueError('--saved-config requires resume --algos ppo-nn')
     root = Path(root).resolve()
@@ -189,6 +204,7 @@ def comparison(root, *, resume=False, device='auto', seed_batch_size=32,
             raise ValueError('Resume requires an existing comparison directory')
     else:
         root.mkdir(parents=True, exist_ok=False)
+    saved_selection = {}
     if resume and (root/'comparison.json').exists():
         saved_selection = json.loads((root/'comparison.json').read_text())
         if groups is None:
@@ -198,19 +214,26 @@ def comparison(root, *, resume=False, device='auto', seed_batch_size=32,
         if algorithms is None:
             algorithms = saved_selection.get('algorithms')
     selected_groups = tuple(groups) if groups is not None else ('lqr', 'nlqr')
+    # Older comparisons predate --seeds/--steps and always used 256 seeds of 1M steps.
+    saved_seeds = saved_selection.get('seeds', 256)
+    saved_steps = saved_selection.get('steps_per_seed', 1_000_000)
+    if resume and (seeds not in (None, saved_seeds) or steps not in (None, saved_steps)):
+        raise ValueError(f'This comparison was started with {saved_seeds} seeds of {saved_steps} steps')
+    seeds = saved_seeds if resume else (seeds or 256)
+    steps = saved_steps if resume else (steps or 1_000_000)
     if not resume:
         rollouts.atomic_write(root/'comparison.json', lambda stream: stream.write(
-            json.dumps(dict(schema=1, seeds=256, steps_per_seed=1_000_000,
+            json.dumps(dict(schema=1, seeds=seeds, steps_per_seed=steps,
                             groups=list(selected_groups), algorithms=algorithms)).encode()))
     with (root/'.continuation.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        controls = dict(seeds=256, steps=1_000_000, checkpoints=100, master_seed=0)
+        controls = dict(seeds=seeds, steps=steps, checkpoints=100, master_seed=0)
         # Stage manifests so interruption during generation is recoverable.
         for group in selected_groups:
             target = root/group
             if target.exists():
                 info = json.loads((target/'problems.json').read_text())
-                expected = dict(seeds=256, steps_per_seed=1_000_000, checkpoints=100, master_seed=0)
+                expected = dict(seeds=seeds, steps_per_seed=steps, checkpoints=100, master_seed=0)
                 if any(info.get(k) != v for k, v in expected.items()):
                     raise ValueError('Resume requires the fixed comparison controls')
                 if group == 'lqr' and info.get('profile') != 'matched-bounded-lqr':

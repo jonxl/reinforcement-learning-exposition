@@ -4,17 +4,21 @@ Estimates include full replay capacity; they are planning bounds, not guarantees
 against allocator/compiler peaks or competing applications allocating memory.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import json
 import os
 import time
 
-from utils import gpu
+from utils import gpu, telemetry
 
 GiB = 1024**3
 MiB = 1024**2
+# Driver-visible memory of a CUDA worker beyond PyTorch's allocator: measured
+# 132-162 MiB per process (RTX 3060, CUDA PyTorch); rounded up.
+CUDA_CONTEXT = 192*MiB
+MEASURED_MARGIN = .1
 
 
 @dataclass(frozen=True)
@@ -43,6 +47,43 @@ class BatchMemory:
         # Only startup baseline is proven reusable. Never credit arbitrary idle heaps.
         return MemoryNeed(self.ram-min(self.baseline.ram, baseline.ram),
                           self.gpu-min(self.baseline.gpu, baseline.gpu))
+
+
+@dataclass(frozen=True)
+class SeedCost:
+    """Measured from completed batches: fixed worker RAM, then RAM and VRAM per seed."""
+    ram_fixed: int
+    ram_seed: int
+    gpu_seed: int
+
+
+def measured_batch(cost, count, device):
+    """Bottom-up need: fixed worker memory plus measured per-seed memory and a small margin."""
+    gpu = device != 'cpu'
+    return BatchMemory(baseline=MemoryNeed(cost.ram_fixed, CUDA_CONTEXT if gpu else 0),
+                       cache=MemoryNeed(0),
+                       storage=MemoryNeed(count*cost.ram_seed, count*cost.gpu_seed if gpu else 0),
+                       temporary=MemoryNeed(int(MEASURED_MARGIN*count*cost.ram_seed),
+                                            int(MEASURED_MARGIN*count*cost.gpu_seed) if gpu else 0))
+
+
+def cap_unmeasured(need, snapshot, *, ram_headroom=2*GiB, gpu_headroom=GiB):
+    """An unmeasured first batch never needs more than admission can grant.
+
+    Its estimate is an upper bound; capping it to the same budget check_resources
+    uses (available memory minus headroom) lets the batch run and be measured
+    instead of waiting forever for memory the device does not have.
+    """
+    ram_cap = max(0, snapshot.ram_available-max(ram_headroom, int(.1*snapshot.ram_total)))
+    gpu_cap = max(0, snapshot.gpu_available-max(gpu_headroom, int(.1*snapshot.gpu_total)))
+    over_ram, over_gpu = max(0, need.ram-ram_cap), max(0, need.gpu-gpu_cap) if snapshot.gpu_total else 0
+    if not over_ram and not over_gpu:
+        return need
+    temporary = MemoryNeed(max(0, need.temporary.ram-over_ram), max(0, need.temporary.gpu-over_gpu))
+    over_ram -= need.temporary.ram-temporary.ram
+    over_gpu -= need.temporary.gpu-temporary.gpu
+    storage = MemoryNeed(max(0, need.storage.ram-over_ram), max(0, need.storage.gpu-over_gpu))
+    return replace(need, temporary=temporary, storage=storage)
 
 
 @dataclass(frozen=True)
@@ -210,7 +251,8 @@ def fresh_record(path, max_age=5):
 
 def publish_worker(path, device):
     """Small atomic heartbeat; parent measures host memory including descendants."""
-    record = dict(pid=os.getpid(), time=time.monotonic(), **gpu.worker_memory(device))
+    record = dict(pid=os.getpid(), time=time.monotonic(), seed_steps=telemetry.seed_steps(),
+                  **gpu.worker_memory(device))
     temporary = Path(str(path)+'.tmp')
     temporary.write_text(json.dumps(record))
     temporary.replace(path)
@@ -230,7 +272,9 @@ class ResourceController:
             resident = process_tree_memory(record['pid']) if record else 0
             ram_growth += max(0, cost.ram-resident)
             if target == device:
-                gpu_growth += max(0, cost.gpu-record.get('gpu_reserved', 0))
+                # A live worker's CUDA context already shows in the device's used memory.
+                context = cost.baseline.gpu if isinstance(cost, BatchMemory) and record else 0
+                gpu_growth += max(0, cost.gpu-context-record.get('gpu_reserved', 0))
         return MemoryNeed(ram_growth, gpu_growth)
 
     def check(self, need, device, baseline=MemoryNeed(0)):

@@ -27,6 +27,7 @@ from dataclasses import asdict, fields, replace
 from datetime import datetime
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+import copy
 import hashlib
 import json
 import multiprocessing as mp
@@ -84,6 +85,26 @@ def merge_batches(parts, sizes):
     return result
 
 
+def split_batch(result, sizes):
+    """Inverse of merge_batches: one trained batch back into its saved seed chunks."""
+    total = sum(sizes)
+    bounds = np.cumsum([0, *sizes])
+    parts = []
+    for start, stop in zip(bounds[:-1], bounds[1:]):
+        part = {}
+        for key, value in result.items():
+            if key != 'steps' and isinstance(value, np.ndarray):
+                if value.ndim < 1 or value.shape[0] != total:
+                    raise ValueError(f'{key}: expected leading seed axis of length {total}')
+                part[key] = value[start:stop].copy()
+            elif key == 'failure_records':
+                part[key] = [] if start else list(value)  # Not seed-indexed; keep each record once.
+            else:
+                part[key] = copy.deepcopy(value)
+        parts.append(part)
+    return parts
+
+
 def atomic_write(path, writer):
     """Replace one artifact only after its complete contents have reached disk."""
     path = Path(path)
@@ -133,6 +154,7 @@ def provenance():
 
 
 RESULTS_DIR = Path("results")
+AUTO_CHUNK = 32  # with seed_batch_size='auto': the piece size the shared queue groups into batches
 
 ALGOS = dict(VARIANTS)
 ALGO_CHOICES = tuple(VARIANTS) + tuple(ALIASES)
@@ -171,6 +193,47 @@ def _run_chunk(algo_name: str, problem_name: str, gamma: float, problem_params: 
         result.setdefault("precision", "float64")
         result['torch_adam_backend'] = 'compiled' if algo.variant == 'nn' else 'not_used'
     return result
+
+
+def _probe_config(cfg):
+    """Training as configured, minus what is not training: one checkpoint, a short
+    evaluation and a warmup just long enough to start updates. total_steps is kept,
+    so replay and other buffers are allocated at their real size."""
+    names = {f.name for f in fields(cfg)}
+    changes = {}
+    if 'n_checkpoints' in names:
+        changes['n_checkpoints'] = 1
+    if 'eval_horizon' in names:
+        changes['eval_horizon'] = min(cfg.eval_horizon, max(64, getattr(cfg, 'horizon', 1)))
+    if 'pretrain' in names:
+        changes['pretrain'] = False
+    if 'warmup' in names:
+        start = max(getattr(cfg, 'batch_size', 1), 4*getattr(cfg, 'horizon', 1))
+        current = getattr(cfg, 'seed_steps', cfg.warmup)  # TD-MPC2 derives warmup when None
+        changes['warmup'] = min(start, current) if current is not None else start
+    return replace(cfg, **changes)
+
+
+def _probe_chunk(algo_name, problem_name, gamma, problem_params, seeds, cfg, settle, window):
+    """Train throwaway seeds briefly and report steady seed-steps per second; nothing is saved."""
+    torch.set_num_threads(1)
+    algo = get_algo(algo_name)
+    algo.validate_problem(problem_name)
+    problem = envs.make_problem(problem_name, gamma, **problem_params)
+    with telemetry.collect(seeds, problem, getattr(cfg, 'device', 'cpu')), \
+            telemetry.probing(settle, window) as probe:
+        probe_cfg = _probe_config(cfg)
+        for _ in range(50):  # Short runs end before the window: train again on the same clock.
+            try:
+                algo.train(problem, seeds, probe_cfg)
+            except telemetry.ProbeFinished:
+                break
+        if probe['end'] is None and probe['start'] is not None:
+            probe['end'] = time.monotonic()  # Training ended inside the window.
+            probe['steps'] = telemetry.seed_steps()-probe['start_steps']
+    if probe['start'] is None or probe['end'] <= probe['start']:
+        raise RuntimeError('Probe finished before reaching steady training')
+    return dict(start=probe['start'], end=probe['end'], steps=probe['steps'], seeds=len(seeds))
 
 
 def _run_chunk_progress(algo_name, problem_name, gamma, problem_params, chunk, cfg, queue, batch):
@@ -233,7 +296,7 @@ def run(
     tag: str = "",
     problem_params: dict | None = None,
     device: str = "cpu",
-    seed_batch_size: int | None = None,
+    seed_batch_size: int | str | None = None,
     workers_per_gpu: int = 1,
     resume: bool = False,
     batch_queue=None,
@@ -246,8 +309,13 @@ def run(
         raise ValueError('Select execution with --cpu/--gpu/--auto, not --set device=...')
     if n_seeds < 1 or (workers is not None and workers < 1):
         raise ValueError('seeds and workers must be positive')
-    if seed_batch_size is not None and seed_batch_size < 1:
-        raise ValueError('seed_batch_size must be positive')
+    grow = seed_batch_size == 'auto'
+    if grow:
+        if batch_queue is None:
+            raise ValueError("seed_batch_size='auto' needs the shared comparison queue")
+        seed_batch_size = AUTO_CHUNK  # pieces; the queue chooses how many train together
+    elif seed_batch_size is not None and (not isinstance(seed_batch_size, int) or seed_batch_size < 1):
+        raise ValueError("seed_batch_size must be a positive integer or 'auto'")
     if workers_per_gpu < 1:
         raise ValueError('workers_per_gpu must be positive')
     select_devices = gpu.select_devices if batch_queue is None else batch_queue.select_devices
@@ -383,7 +451,7 @@ def run(
             queue = manager.Queue()
         if missing and batch_queue is not None:
             batch_queue.run(algo_name, problem_name, gamma, problem_params, pending_chunks, cfg,
-                            devices, progress, completed)
+                            devices, progress, completed, grow=grow)
         elif missing and (use_gpu or actual_workers > 1):
             _device_batches(algo_name, problem_name, gamma, problem_params, pending_chunks, cfg,
                             devices if use_gpu else ['cpu'], workers_per_gpu if use_gpu else actual_workers,

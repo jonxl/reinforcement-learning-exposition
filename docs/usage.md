@@ -271,17 +271,36 @@ The generic runner's default seed batch is 1024 for PPO-NN and 256 for TD3-NN
 and TD-MPC2-NN (`algos/families.py`). These are execution settings, not validated
 capacity guarantees for every architecture or device. The full TD-MPC2 model
 requires substantially more memory than compact ablations. Start with an explicit
-small seed batch and use memory diagnostics when sizing a run. The shared comparison
-queue estimates model, replay and temporary memory before admitting a batch; it
-does not automatically shrink a batch or retry an out-of-memory training failure.
+small seed batch and use memory diagnostics when sizing a run.
 Batches larger than eight seeds show a single batch progress row.
 
 `compare-all`, `resume`, and `continue-comparison` use a shared queue across
-problems and algorithms, with defaults of 32 seeds per batch, at most 10 concurrent
-batches per GPU, and 4 CPU batches. `--seed-batch-size`, `--max-gpu-batches`
-(alias `--workers-per-gpu`), and `--cpu-workers` control these limits. Actual
-concurrency also depends on available memory. These defaults differ from the
-generic single-run GPU worker default of 1.
+problems and algorithms. Seeds are split into chunks of `--seed-batch-size`
+(default 32), and each GPU decides how many chunks to train together:
+
+- **Memory (measured per seed, scaled linearly).** Before any batch has run, the
+  queue uses a conservative estimate of model, replay and temporary memory. After
+  each finished batch it records the worker's fixed RAM, RAM per seed and VRAM per
+  seed, and from then on sizes batches as fixed + seeds x per-seed (+10%). A batch
+  is admitted only if this fits in currently free memory minus a reserve of
+  max(2 GiB RAM / 1 GiB VRAM, 10% of total).
+- **Compute (searched, not extrapolated).** A short probe runs throwaway seeds with
+  the real training code beside the running batches and measures the GPU's total
+  seed-steps per second. It doubles the batch while that total rises by at least
+  10%, and stops at the memory limit, the job's remaining seeds, or no gain. The
+  probe repeats whenever a batch finishes, so idle capacity is refilled; one probe
+  runs per GPU at a time.
+- **Remembered sizes.** Chosen sizes are stored per GPU model and configuration in
+  `~/.cache/rl-exposition/probe_sizes.json` (or under `$XDG_CACHE_HOME`); the next
+  run starts its probe there. Delete the file to probe from scratch.
+
+At most `--max-gpu-batches` (alias `--workers-per-gpu`, default 10) batches run
+per GPU and `--cpu-workers` (default 4) on CPU; CPU batches keep the fixed chunk
+size. The queue does not retry an out-of-memory training failure. Batch size
+changes only how seeds are grouped: each seed keeps its own random streams, so
+saved per-seed results do not depend on it (last-digit floating-point
+differences are possible on GPU). These defaults differ from the generic
+single-run GPU worker default of 1.
 
 ## Saved results and reruns
 
