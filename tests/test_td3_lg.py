@@ -165,7 +165,7 @@ def test_divergent_seed_is_scored_gap_one_and_stays_finite():
 
 
 def test_bounded_actions_respect_the_actuator():
-    cfg = td3.LGConfig(total_steps=1_000, warmup=0, init_gain=50.0, n_checkpoints=1)
+    cfg = td3.LGConfig(total_steps=1_000, warmup=0, init_gain=50.0, n_checkpoints=1, actor_output="clip")
     out = td3.train_lg(envs.make_problem("lqr_bounded"), np.array([9]), cfg)
     # u = clip(-50 x + noise) saturates: x0 = 1 -> u = -2 -> x = -1 -> u = 2 -> ..., stage cost 1 + 4 = 5
     # (unclipped, the first action alone would cost 2500)
@@ -214,3 +214,44 @@ def test_matched_lq_runs_td3_next_to_monte_carlo_and_reports(tmp_path):
     np.testing.assert_array_equal(seeds_by_algo["monte_carlo"], seeds_by_algo["td3-lg"])  # same training seeds
     assert (tmp_path / "matched" / "benchmark_report").is_dir()
     assert label("td3-lg") == "TD3-LG" and color("td3-lg") not in {color(a) for a in ("monte_carlo", "ppo-nn", "ppo-lg", "td-mpc2-lg", "td-mpc2-nn")}
+
+
+@pytest.mark.parametrize("n,m,bound", [(1, 1, 2.0), (2, 1, 1.0), (2, 2, 1.5)])
+def test_tanh_actor_gradient_matches_finite_differences(n, m, bound):
+    K, w, x, _, _ = _random_case(n, m)
+    w1 = w[:, 0]
+
+    def objective(K):
+        return td3.q_values(w1[:, None], x, td3.bounded_actions(K, x, bound, "tanh"))[:, 0].mean(axis=1)
+
+    grad = td3.actor_grad(K, w1, x, bound, "tanh")
+    assert np.abs(grad).max() > 0  # unlike the clipped actor, saturated samples still pass a gradient
+    h, num = 1e-7, np.zeros_like(K)
+    for idx in np.ndindex(*K.shape[1:]):
+        for s in (+1, -1):
+            L = K.copy()
+            L[(slice(None),) + idx] += s * h
+            num[(slice(None),) + idx] += s * objective(L) / (2 * h)
+    assert grad == pytest.approx(num, rel=1e-5, abs=1e-6)
+
+
+def test_tanh_actor_is_the_default_and_stays_inside_the_bound():
+    assert td3.LGConfig().actor_output == "tanh"
+    K = np.array([[[0.5]]])
+    x = np.linspace(-50, 50, 11).reshape(1, -1, 1)
+    u = td3.bounded_actions(K, x, 2.0, "tanh")
+    assert (np.abs(u) < 2.0).all()
+    np.testing.assert_allclose(u, 2.0 * np.tanh(-0.5 * x / 2.0))
+    np.testing.assert_allclose(td3.bounded_actions(K, x, None, "tanh"), -0.5 * x)  # unbounded: linear
+    with pytest.raises(ValueError):
+        td3.train_lg(envs.scalar_lqr(), np.array([1]), td3.LGConfig(actor_output="relu", total_steps=1, n_checkpoints=1))
+
+
+def test_bounded_tanh_actor_is_scored_by_rollout_and_unbounded_by_exact_cost():
+    cfg = td3.LGConfig(total_steps=1, warmup=1, n_checkpoints=1, init_gain=0.6)
+    bounded = envs.make_problem("lqr_bounded")
+    out = td3.train_lg(bounded, np.array([1]), cfg)
+    policy = lambda obs: td3.bounded_actions(np.array([[[0.6]]]), obs[:, None], 2.0, "tanh")[:, 0]
+    assert out["gaps"][0, 0] == pytest.approx(envs.score_policy(bounded, policy, 1, cfg.eval_horizon)["gaps"][0])
+    out = td3.train_lg(envs.scalar_lqr(), np.array([1]), cfg)
+    assert out["gaps"][0, 0] == pytest.approx(envs.scalar_lqr().gap(np.array([[0.6]])), rel=1e-12)

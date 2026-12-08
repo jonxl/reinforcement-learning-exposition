@@ -68,9 +68,10 @@ from dataclasses import asdict, dataclass
 import numpy as np
 import torch
 
+from algos import td3
 from algos.td3 import BLOCK
 from utils import envs, networks, telemetry
-from utils.optim import TorchAdam
+from utils.optim import NumpyAdam, TorchAdam
 from utils.seeds import RewardWindow
 
 DTYPE = networks.DTYPE
@@ -512,18 +513,6 @@ class LGConfig:
     eval_horizon: int = envs.EVAL_HORIZON
 
 
-def lg_actions(K: torch.Tensor, x: torch.Tensor, bound: float | None) -> torch.Tensor:
-    """mu_K(x) = b tanh(-K x / b), or -K x without a bound: K (M, m, n), x (M, B, n) -> (M, B, m)."""
-    raw = -torch.bmm(x, K.transpose(1, 2))
-    return raw if bound is None else bound * torch.tanh(raw / bound)
-
-
-def lg_q(w: torch.Tensor, x: torch.Tensor, u: torch.Tensor) -> torch.Tensor:
-    """Q(x, u) of one quadratic critic per seed: w (M, p), x (M, B, n), u (M, B, m) -> (M, B)."""
-    from algos.sac import q_values  # the shared quadratic features (td3-lg's)
-    return q_values(w[:, None, :], x, u)[:, 0]
-
-
 def _validate_lg(cfg: LGConfig) -> None:
     if min(cfg.batch_size, cfg.episode_length, cfg.update_every, cfg.replay_capacity, cfg.total_steps,
            cfg.n_checkpoints, cfg.eval_horizon) < 1 or cfg.warmup < 0:
@@ -535,9 +524,12 @@ def _validate_lg(cfg: LGConfig) -> None:
 
 
 def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
-    """Train one linear actor and one quadratic critic per seed; checkpoints and per-seed metrics."""
-    from algos.td3 import critic_gain, n_features
+    """Train one linear actor and one quadratic critic per seed; checkpoints and per-seed metrics.
 
+    The pieces are ``td3-lg``'s (features, Q values, critic loss, tanh-actor gradient, closed-form
+    NumPy gradients and Adam) with one critic: DDPG's target is ``td3.td_target`` with zero smoothing
+    noise, whose minimum over a single critic is that critic.
+    """
     if not isinstance(problem, (envs.LQRProblem, envs.BoundedScalarLQR)):
         raise ValueError("DDPG-LG supports LQR only; use ddpg-nn for NLQR")
     _validate_lg(cfg)
@@ -545,17 +537,17 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
     gamma, B, L = problem.gamma, cfg.batch_size, cfg.episode_length
     bound = getattr(problem, "action_bound", None)
     scale = cfg.action_scale if bound is None else bound
-    p = n_features(n, m)
+    p = td3.n_features(n, m)
     streams = [np.random.SeedSequence(int(s)).spawn(3) for s in seeds]
     init_rngs, collect_rngs, replay_rngs = ([np.random.default_rng(ss[k]) for ss in streams] for k in range(3))
-    tensor = lambda a: torch.as_tensor(a, dtype=torch.float64)
 
-    K = tensor(_uniform(init_rngs, (m, n), cfg.init_limit)).requires_grad_()
-    w = tensor(_uniform(init_rngs, (p,), cfg.init_limit)).requires_grad_()
-    K_target, w_target = K.detach().clone(), w.detach().clone()
-    actor_opt, critic_opt = TorchAdam([K], cfg.actor_lr), TorchAdam([w], cfg.critic_lr)
-    decay = torch.ones(p, dtype=torch.float64)
+    actor = {"K": _uniform(init_rngs, (m, n), cfg.init_limit)}
+    critic = {"w": _uniform(init_rngs, (1, p), cfg.init_limit)}  # one critic, in td3's (M, critics, p) layout
+    target = {"K": actor["K"].copy(), "w": critic["w"].copy()}
+    actor_opt, critic_opt = NumpyAdam(actor, cfg.actor_lr, maximize=True), NumpyAdam(critic, cfg.critic_lr, maximize=True)
+    decay = np.ones(p)
     decay[-1] = 0.0  # the constant is the critic's bias: not decayed
+    no_smoothing = np.zeros((M, B, m))
     replay = RingReplay(M, n, m, min(cfg.replay_capacity, cfg.total_steps))
     alive = np.ones(M, dtype=bool)
     x0 = np.tile(problem.x0, (M, 1))
@@ -563,8 +555,7 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
     ou = np.zeros((M, m))
 
     def policy(obs: np.ndarray) -> np.ndarray:
-        with torch.no_grad():
-            return lg_actions(K, tensor(obs)[:, None, :], bound)[:, 0].numpy()
+        return td3.bounded_actions(actor["K"], obs[:, None], bound, "tanh")[:, 0]
 
     checkpoints = set(np.linspace(0, cfg.total_steps, cfg.n_checkpoints + 1).astype(int).tolist())
     rewards = RewardWindow(M)
@@ -588,13 +579,10 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
         telemetry.failure(step, dead, reason)
         alive[dead] = False
         ou[dead] = 0.0
-        d = torch.as_tensor(dead)
-        with torch.no_grad():
-            for param, opt in ((K, actor_opt), (w, critic_opt)):
-                param[d] = 0.0
-                opt.m[0][d] = 0.0
-                opt.v[0][d] = 0.0
-            K_target[d], w_target[d] = 0.0, 0.0
+        for params, opt in ((actor, actor_opt), (critic, critic_opt)):
+            for k in params:
+                params[k][dead], opt.m[k][dead], opt.v[k][dead] = 0.0, 0.0, 0.0
+        target["K"][dead], target["w"][dead] = 0.0, 0.0
 
     def draw(size: int) -> tuple[np.ndarray, ...]:
         eps = np.stack([g.standard_normal((size, m)) for g in collect_rngs], axis=1)
@@ -607,31 +595,27 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
         reward, count = rewards.flush()
         out["training_stage_reward"].append(reward)
         out["training_reward_count"].append(count)
-        gain = K.detach().numpy().copy()
+        K, w = actor["K"], critic["w"]
         if isinstance(problem, envs.LQRProblem):  # exact cost of the linear actor
-            gaps, unstable = envs.score_gains(problem, gain, cfg.eval_horizon)
+            gaps, unstable = envs.score_gains(problem, K, cfg.eval_horizon)
             with np.errstate(over="ignore", invalid="ignore"):
                 final = np.array([np.linalg.matrix_power(problem.A - problem.B @ k, cfg.eval_horizon) @ problem.x0
-                                  for k in gain])
-            s = dict(gaps=gaps, unstable=unstable, gains=gain.reshape(M, -1), final_abs_state=np.abs(final).max(1))
+                                  for k in K])
+            s = dict(gaps=gaps, unstable=unstable, gains=K.reshape(M, -1).copy(), final_abs_state=np.abs(final).max(1))
         else:  # the squashed actor on the bounded problem
             s = envs.score_policy(problem, policy, M, cfg.eval_horizon)
         gaps = np.where(alive, s["gaps"], 1.0)
-        with torch.no_grad():
-            xt = tensor(x0[:, None])
-            q0 = lg_q(w, xt, lg_actions(K, xt, bound))[:, :1].numpy()
         with np.errstate(divide="ignore"):
             value = np.where(gaps < 1.0, -problem.J_star / (1.0 - gaps), -np.inf)  # what Q(x0, mu(x0)) estimates
-        coefficients = w.detach().numpy().copy()
         out["steps"].append(step)
         out["gaps"].append(gaps)
         out["gains"].append(s["gains"])
         out["unstable"].append(s["unstable"] | ~alive)
         out["final_abs_state"].append(s["final_abs_state"])
         out["diverged"].append(~alive)
-        out["critic"].append(coefficients)
-        out["critic_gain"].append(critic_gain(coefficients, n, m).reshape(M, -1))
-        out["critic_value_x0"].append(q0)
+        out["critic"].append(w[:, 0].copy())
+        out["critic_gain"].append(td3.critic_gain(w[:, 0], n, m).reshape(M, -1))
+        out["critic_value_x0"].append(td3.q_values(w, x0[:, None], policy(x0)[:, None])[:, :, 0])
         out["policy_value_x0"].append(value)
 
     score(0)
@@ -667,21 +651,14 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
 
         # 2. critic, then actor through the updated critic, then both targets
         if t > cfg.warmup and replay.size >= B and t % cfg.update_every == 0:
-            xb, ub, rb, xn = (tensor(a) for a in replay.sample(pick[j]))
-            mask = torch.as_tensor(alive)
-            with torch.no_grad():
-                y = rb + gamma * lg_q(w_target, xn, lg_actions(K_target, xn, bound))
-            loss = ((lg_q(w, xb, ub) - y) ** 2).mean(dim=1).sum()
-            (g_w,) = torch.autograd.grad(loss, [w])
-            g_w = g_w + cfg.weight_decay * decay * w.detach()
-            critic_opt.step([g_w], mask & networks.finite_by_seed([g_w]))
-            actor_loss = -lg_q(w, xb, lg_actions(K, xb, bound)).mean(dim=1).sum()
-            (g_K,) = torch.autograd.grad(actor_loss, [K])
-            actor_opt.step([g_K], mask & networks.finite_by_seed([g_K]))
-            with torch.no_grad():
-                K_target.lerp_(K, cfg.tau)
-                w_target.lerp_(w, cfg.tau)
-                finite = networks.finite_by_seed([K, w]).numpy()
+            xb, ub, rb, xn = replay.sample(pick[j])
+            y = td3.td_target(rb, xn, no_smoothing, target["K"], target["w"], gamma, bound, "tanh")
+            _, g = td3.critic_loss_and_grad(critic["w"], td3.features(xb, ub), y)
+            critic_opt.step(critic, {"w": -(g + cfg.weight_decay * decay * critic["w"])}, alive)
+            actor_opt.step(actor, {"K": td3.actor_grad(actor["K"], critic["w"][:, 0], xb, bound, "tanh")}, alive)
+            for k, params in (("K", actor), ("w", critic)):
+                target[k] = cfg.tau * params[k] + (1.0 - cfg.tau) * target[k]
+            finite = np.isfinite(critic["w"]).all(axis=(1, 2)) & np.isfinite(actor["K"]).all(axis=(1, 2))
             fail(~finite, t, "nonfinite_parameters")
             updates += 1
 
@@ -695,7 +672,6 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
         "includes_exploration": True, "step_zero": "NaN: no training transitions yet",
         "nonfinite_window": "-inf; failed seeds are not dropped", "higher_is_better": True,
     }
-    result["precision"] = "float64"
     result["config"] = asdict(cfg)
     result["action_bound"] = bound
     result["critic_updates"] = result["actor_updates"] = updates

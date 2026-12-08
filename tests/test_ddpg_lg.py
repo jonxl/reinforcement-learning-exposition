@@ -2,7 +2,6 @@
 
 import numpy as np
 import pytest
-import torch
 
 from algos import ddpg, td3
 from algos.families import DDPG, DDPGLG, get_algorithm
@@ -28,42 +27,28 @@ def test_defaults_follow_the_paper():
     assert (cfg.ou_theta, cfg.ou_sigma, cfg.warmup, cfg.update_every) == (.15, .2, 0, 1)
 
 
-def test_actor_is_linear_unbounded_and_squashed_when_bounded():
-    K = torch.tensor([[[0.5]]], dtype=torch.float64)
-    x = torch.linspace(-20, 20, 9, dtype=torch.float64).reshape(1, -1, 1)
-    torch.testing.assert_close(ddpg.lg_actions(K, x, None), -0.5 * x)
-    u = ddpg.lg_actions(K, x, 2.0)
-    assert (u.abs() < 2.0).all()
-    torch.testing.assert_close(u, 2.0 * torch.tanh(-0.5 * x / 2.0))
-    small = torch.tensor([[[1e-4]]], dtype=torch.float64)
-    torch.testing.assert_close(ddpg.lg_actions(K, small, 2.0), -0.5 * small, rtol=1e-7, atol=0)  # gain K at 0
-
-
 @pytest.mark.parametrize('make', [lambda: envs.scalar_lqr(0.99), lambda: envs.scalar_lqi(0.99).augmented])
 def test_exact_critic_is_a_fixed_point_and_the_actor_gradient_vanishes_at_the_optimum(make):
+    """DDPG's target is td3.td_target with one critic and no smoothing noise."""
     problem = make()
     n, m = problem.n_state, problem.n_control
-    K = torch.tensor(np.broadcast_to(problem.K_star, (2, m, n)).copy())
-    w = torch.tensor(np.broadcast_to(_exact_critic(problem, problem.K_star), (2, td3.n_features(n, m))).copy())
+    K = np.broadcast_to(problem.K_star, (2, m, n)).copy()
+    w = np.broadcast_to(_exact_critic(problem, problem.K_star), (2, 1, td3.n_features(n, m))).copy()
     rng = np.random.default_rng(3)
     x, u = rng.normal(size=(2, 30, n)), rng.normal(size=(2, 30, m))
     r = -problem.stage_cost(x.reshape(-1, n), u.reshape(-1, m)).reshape(2, 30)
     xn = problem.dynamics(x.reshape(-1, n), u.reshape(-1, m)).reshape(2, 30, n)
-    x, u, r, xn = (torch.tensor(a) for a in (x, u, r, xn))
-    y = r + problem.gamma * ddpg.lg_q(w, xn, ddpg.lg_actions(K, xn, None))  # DDPG target, one critic
-    torch.testing.assert_close(y, ddpg.lg_q(w, x, u), rtol=1e-9, atol=1e-9)
-    K.requires_grad_()
-    (grad,) = torch.autograd.grad(ddpg.lg_q(w, x, ddpg.lg_actions(K, x, None)).mean(1).sum(), [K])
-    assert grad.abs().max() < 1e-9
+    y = td3.td_target(r, xn, np.zeros((2, 30, m)), K, w, problem.gamma, None, 'tanh')
+    np.testing.assert_allclose(y, td3.q_values(w, x, u)[:, 0], rtol=1e-9)
+    assert np.abs(td3.actor_grad(K, w[:, 0], x, None, 'tanh')).max() < 1e-9
 
 
 def test_exact_critic_of_a_worse_gain_moves_the_actor_towards_the_optimum():
     problem = envs.scalar_lqr(0.99)
-    K = torch.tensor([[[0.2]]], dtype=torch.float64, requires_grad=True)
-    w = torch.tensor(_exact_critic(problem, np.array([[0.2]])))[None]
-    x = torch.linspace(-2, 2, 41, dtype=torch.float64).reshape(1, -1, 1)
-    (grad,) = torch.autograd.grad(ddpg.lg_q(w, x, ddpg.lg_actions(K, x, None)).mean(), [K])
-    assert grad.item() > 0  # K* = 0.615 > 0.2: ascending Q raises K
+    K = np.array([[[0.2]]])
+    w = _exact_critic(problem, K[0])[None]
+    x = np.linspace(-2, 2, 41).reshape(1, -1, 1)
+    assert td3.actor_grad(K, w, x, None, 'tanh')[0, 0, 0] > 0  # K* = 0.615 > 0.2: ascending Q raises K
 
 
 def test_rejects_nlqr():
@@ -108,18 +93,19 @@ def test_runs_are_independent_of_the_seed_batch():
 
 
 def test_weight_decay_skips_the_constant(monkeypatch):
+    """With every TD gradient removed, the critic's step direction is the decay term alone."""
     grads = []
-    original = ddpg.TorchAdam
+    original = ddpg.NumpyAdam
 
     class Spy(original):
-        def step(self, g, mask):
-            grads.append(g[0].clone())
-            return super().step(g, mask)
+        def step(self, params, g, mask):
+            grads.append({k: v.copy() for k, v in g.items()})
+            return super().step(params, g, mask)
 
-    monkeypatch.setattr(ddpg, 'TorchAdam', Spy)
-    monkeypatch.setattr(torch.autograd, 'grad', lambda loss, params: tuple(torch.zeros_like(p) for p in params))
+    monkeypatch.setattr(ddpg, 'NumpyAdam', Spy)
+    monkeypatch.setattr(td3, 'critic_loss_and_grad', lambda w, phi, y: (None, np.zeros_like(w)))
     ddpg.train_lg(envs.scalar_lqr(), np.array([3]), ddpg.LGConfig(**{**SMALL, 'total_steps': 8, 'n_checkpoints': 1}))
-    critic_grad = grads[0][0]  # the critic steps first
+    critic_grad = grads[0]['w'][0, 0]  # the critic steps first
     assert (critic_grad[:-1] != 0).all() and critic_grad[-1] == 0
 
 
@@ -127,6 +113,7 @@ def test_short_run_moves_the_gain_towards_the_optimum():
     problem = envs.scalar_lqr()
     r = ddpg.train_lg(problem, np.array([1]), ddpg.LGConfig(total_steps=6000, n_checkpoints=1))
     assert 0.05 < r['gains'][0, -1, 0] and r['gaps'][0, -1] < r['gaps'][0, 0]
+    assert abs(r['gains'][0, 0, 0]) <= 3e-3  # each checkpoint keeps its own gain
 
 
 def test_registry_labels_and_runner(tmp_path):

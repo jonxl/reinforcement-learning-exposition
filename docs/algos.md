@@ -76,7 +76,7 @@ planning use evaluation mode; online critic dropout is active during learning.
 | Algorithm | Policy / prior | Value or model representation |
 | --- | --- | --- |
 | PPO-LG | Mean `-Kx`, diagonal Gaussian variance | `V(x)` linear in constant, state coordinates and unique quadratic state features |
-| TD3-LG | `-Kx`, clipped to the physical bound when present | Each `Q(x,u)` is a symmetric quadratic in concatenated state/action plus a constant |
+| TD3-LG | `b·tanh(-Kx/b)` when bounded (`actor_output="tanh"`, the paper's final tanh; `"clip"` reproduces the original `clip(-Kx)`), `-Kx` otherwise | Each `Q(x,u)` is a symmetric quadratic in concatenated state/action plus a constant |
 | DDPG-LG | `b·tanh(-Kx/b)` when bounded, `-Kx` otherwise | One `Q(x,u)`, a symmetric quadratic in concatenated state/action plus a constant; LQR only |
 | TD-MPC2-LG | Mean `-Kx`, diagonal Gaussian variance; clip sampled bounded actions | Learned `x_next = Ax + Bu`; stage cost and two terminal cost critics are symmetric quadratics plus constants; observed state is the latent state |
 | Monte Carlo | Epsilon-greedy over a discrete action grid | One Q table and visit-count table, with `41^S` state cells and 61 scalar actions by default |
@@ -149,6 +149,7 @@ selection. A `null` TD-MPC2-NN `warmup` selects the heuristic described below.
 | `eval_horizon` | `5000` | `5000` |
 | `init_gain` | — | `0.0` |
 | `critic_init_std` | — | `0.01` |
+| `actor_output` | — | `tanh` |
 
 ### DDPG
 
@@ -335,7 +336,7 @@ the actor/critics; use a larger budget to study learning.
 | TD3-NN | Deterministic neural actor | CPU/CUDA; float64 default, float32/auto available explicitly |
 | TD3-LG | Deterministic linear actor | CPU, NumPy |
 | DDPG-NN | Deterministic neural actor, batch-normalization running statistics | CPU/CUDA; float64 default, float32/auto available explicitly |
-| DDPG-LG | Linear gain: exact cost on unbounded LQR; squashed actor rollout on bounded LQR | CPU, float64 PyTorch autograd |
+| DDPG-LG | Linear gain: exact cost on unbounded LQR; squashed actor rollout on bounded LQR | CPU, NumPy (TD3-LG's closed-form gradients) |
 | TD-MPC2-NN | Sampling planner; mean cost over 3 fixed evaluation streams | CPU/CUDA; float64 CPU / float32 GPU with `auto` precision |
 | TD-MPC2-LG | Sampling planner; mean cost over 3 fixed evaluation streams | CPU, NumPy and float64 structured PyTorch autograd |
 
