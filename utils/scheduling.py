@@ -248,6 +248,9 @@ class SharedBatchQueue:
         self.heartbeats = {}  # worker path -> (device, deque of (time, cumulative seed-steps))
         self.probe_locks = {}  # device -> Lock: one probe at a time per GPU
         self.sizes = {}  # same key -> batch size the last probe chose (next probe starts there)
+        # Probe once: key (configuration + device) -> batch size from one probe sequence, then
+        # concurrent batches raised one at a time while real finished batches show more throughput.
+        self.plans = {}
         self.saved_sizes = _load_sizes()  # GPU model + configuration -> size chosen in earlier runs
         self.batches_done = 0  # real batches finished; waiting jobs re-probe when it changes
         self.probe_log = []
@@ -548,8 +551,10 @@ class SharedBatchQueue:
         except (OSError, RuntimeError):
             return False
 
-    def _probe_total(self, device, task, n, need):
-        """Run a probe of n throwaway seeds; return (total, probe, others) seed-steps per second."""
+    def _probe_total(self, device, task, n, need, key):
+        """Run a probe of n throwaway seeds; return (total, probe, others) seed-steps per second.
+        The probe also measures memory: its seeds allocate buffers at their real size, so the
+        next size is checked against this measurement instead of the worst-case estimate."""
         algo, problem, gamma, params, worker_cfg, label, problem_id = task
         future = self._submit(device, rollouts._probe_chunk,
             (algo, problem, gamma, params, np.arange(n, dtype=np.int64), worker_cfg, PROBE_SETTLE, PROBE_WINDOW),
@@ -559,6 +564,8 @@ class SharedBatchQueue:
         finally:
             with self.lock:
                 worker = self.assignments.get(future)
+                if worker is not None and future.done() and future.exception() is None:
+                    self._learn(key, worker, n)
             self._saved(future)
         time.sleep(1.5)  # Let other workers publish heartbeats past the probe's window.
         start, end = measured['start'], measured['end']
@@ -586,6 +593,49 @@ class SharedBatchQueue:
             except OSError:
                 pass  # Remembering is an optimization; the run itself is unaffected.
 
+    def _device_load(self, device):
+        """Batches running or queued on device. Call with the lock held."""
+        return self.active.get(device, 0)+sum(len(q) for q in self.pending.get(device, {}).values())
+
+    def _record_plan(self, key, device, size, label, first):
+        """After the one probe sequence: fix the batch size; concurrency is measured next."""
+        with self.lock:
+            if key in self.plans:
+                return
+            self.plans[key] = dict(size=size or first, slots=1, final=False, best=0., best_slots=1,
+                                   start=None, seeds=0, batches=0)
+        print(f'{label}: plan for {device}: {size or first} seeds per batch (no more probes); '
+              f'measuring concurrent batches on real work', flush=True)
+
+    def _plan_started(self, key, device):
+        """Call with the lock held after a launch: a level is measured once all its slots are filled."""
+        plan = self.plans.get(key)
+        if plan and not plan['final'] and plan['start'] is None and self._device_load(device) >= plan['slots']:
+            plan['start'], plan['seeds'], plan['batches'] = time.monotonic(), 0, 0
+
+    def _plan_finished(self, key, seeds, label):
+        """A real batch finished: after 2 batches per slot, keep more concurrency only if it paid."""
+        with self.lock:
+            plan = self.plans.get(key)
+            if not plan or plan['final'] or plan['start'] is None:
+                return
+            plan['seeds'] += seeds
+            plan['batches'] += 1
+            if plan['batches'] < 2*plan['slots']:
+                return
+            rate = plan['seeds']/max(time.monotonic()-plan['start'], 1e-9)
+            slots = plan['slots']
+            print(f'{label}: {slots} concurrent batches: {rate:.1f} seeds/s', flush=True)
+            if rate >= PROBE_GAIN*plan['best'] and slots < self.workers_per_gpu:
+                plan['best'], plan['best_slots'] = rate, slots
+                plan['slots'], plan['start'] = slots+1, None
+                return
+            if rate >= PROBE_GAIN*plan['best']:
+                plan['best_slots'] = slots  # Gained, but the worker limit allows no more.
+            plan['final'], plan['slots'] = True, plan['best_slots']
+            size, slots = plan['size'], plan['slots']
+        print(f'{label}: plan frozen: {size} seeds per batch, {slots} concurrent batches', flush=True)
+
     def _choose_size(self, device, task, key, first, most, need_for):
         """Seeds for the next batch on device: grow while total throughput still rises.
         0 means the device is saturated (or out of workers/memory) right now."""
@@ -606,8 +656,11 @@ class SharedBatchQueue:
             with self.lock:
                 need = need_for(n)
             if (best or running) and need is not None and not self._fits(need, device):
+                source = 'measured' if key in self.costs else 'estimated'
+                print(f'{task[5]}: {n} seeds would not fit in {device} memory ({source}); '
+                      f'stopping at {best or "the running batches"}', flush=True)
                 break  # Memory, not compute, is the limit for this size.
-            total, own, others = self._probe_total(device, task, n, need)
+            total, own, others = self._probe_total(device, task, n, need, key)
             entry = dict(label=task[5], device=device, seeds=n, base=round(base), total=round(total),
                          probe=round(own), others=round(others), time=time.monotonic())
             self.probe_log.append(entry)
@@ -696,9 +749,21 @@ class SharedBatchQueue:
                 with self.lock:
                     probe_lock = self.probe_locks.setdefault(device, Lock())
                 with probe_lock:  # Held until the batch is queued, so the next probe sees it.
+                    with self.lock:
+                        plan = dict(self.plans.get(key) or {})
+                        load = self._device_load(device)
+                    if plan:
+                        # Probed once already: fill from the plan, no new probe.
+                        if load >= plan['slots']:
+                            return  # Full: a finished batch frees a slot and refills.
+                        launch(device, plan['size'])
+                        with self.lock:
+                            self._plan_started(key, device)
+                        continue
                     try:
                         size = self._choose_size(device, task, key, first, most,
                             lambda n: need_for(key, worker_cfg, device, n, n <= first))
+                        self._record_plan(key, device, size, progress.label, first)
                     except Exception as error:  # A failed probe must not stop training.
                         print(f'{progress.label}: probe failed ({type(error).__name__}: {error}); '
                               f'using {first} seeds', flush=True)
@@ -707,7 +772,7 @@ class SharedBatchQueue:
                         with self.lock:
                             busy = self.active.get(device, 0) > 0 or any(self.pending.get(device, {}).values())
                         if pending or busy:
-                            return  # Saturated: re-probe after a batch finishes.
+                            return  # Saturated: the plan is frozen; refill from it as batches finish.
                         size = first  # Nothing runs on the device: always make progress.
                     launch(device, size)
 
@@ -732,6 +797,7 @@ class SharedBatchQueue:
                     worker = self.assignments.get(future)
                     if worker is not None:
                         self._learn(key, worker, sum(sizes))
+                self._plan_finished(key, sum(sizes), progress.label)
                 # Save the original chunks, so batch folders and resume are unchanged.
                 parts = [result] if len(group) == 1 else rollouts.split_batch(result, sizes)
                 for (index, chunk), part in zip(group, parts):

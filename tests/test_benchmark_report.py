@@ -74,7 +74,7 @@ def test_grouped_report_reuses_runs_and_binds_all_views(tmp_path, monkeypatch):
     monkeypatch.setattr(benchmarks, 'compile_report', lambda out: None)
     out = benchmarks.comparison_report([tmp_path/'lqr', tmp_path/'nlqr'], tmp_path/'report')
     assert len(loaded) == 2*len(VARIANTS)
-    assert rendered[0] == ['ppo-lg', 'td-mpc2-lg', 'td3-lg', 'monte_carlo']
+    assert rendered[0] == ['ppo-lg', 'td-mpc2-lg', 'td3-lg', 'monte_carlo', 'sac-lg']
     assert rendered[1] == ['ppo-nn', 'td-mpc2-nn', 'td3-nn', 'monte_carlo']
     assert rendered[2] == list(VARIANTS)
     assert (out/'benchmark.tex').read_text().count('\\input{') == 6
