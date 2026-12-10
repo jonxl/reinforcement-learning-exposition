@@ -1024,8 +1024,28 @@ class SharedBatchQueue:
             done, _ = wait(pending, timeout=.2, return_when=FIRST_COMPLETED)
             for future in done:
                 group, started = pending.pop(future)
-                self._deliver_large_batch(future, group, pool)
+                try:
+                    self._deliver_large_batch(future, group, pool)
+                except RuntimeError as error:
+                    if not _out_of_memory(error) or len(group) == 1:
+                        raise
+                    self._retry_smaller(future, group, pool)
+                    continue
                 self._grow_pool(pool, sum(len(chunk) for _, _, chunk, _ in group), time.monotonic()-started)
+
+    def _retry_smaller(self, future, group, pool):
+        """A large batch ran out of GPU memory (its measured memory missed a later peak, e.g. PPO's
+        first update after the probe window): free its worker, return every piece to its problem in
+        order and halve the batch. Seeds per problem are unchanged; only the grouping is."""
+        self._saved(future)  # The worker survived the error and released its cache; reuse it.
+        total = sum(len(chunk) for _, _, chunk, _ in group)
+        with self.lock:
+            for m, index, chunk, _ in reversed(group):
+                m.items.appendleft((index, chunk))
+                m.outstanding -= 1
+            pool.size, pool.growing = max(len(group[0][2]), total // 2), False
+        print(f'{group[0][0].label.rsplit(":", 1)[-1].strip()}: {total} seeds ran out of GPU memory; '
+              f'retrying with {pool.size} seeds per large batch', flush=True)
 
     def _size_one_batch(self, device, pool, live):
         """Seeds per problem were chosen to fill the GPU: the batch is every seed of every problem.
@@ -1228,6 +1248,11 @@ def run_comparison_jobs(jobs, workers_per_gpu=2, cpu_workers=4):
             raise
         finally:
             coordinators.shutdown(wait=True, cancel_futures=True)
+
+
+def _out_of_memory(error):
+    """A worker error that is a CUDA out-of-memory failure (workers report the traceback text)."""
+    return 'OutOfMemoryError' in str(error) or 'CUDA out of memory' in str(error)
 
 
 def seeds_to_fill(jobs, low, high=None, workers_per_gpu=1, cpu_workers=1):

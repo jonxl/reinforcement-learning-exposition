@@ -385,3 +385,18 @@ def test_sized_pool_takes_every_seed_of_every_problem(monkeypatch):
     batches._size_one_batch('cuda:0', pool, members)
     # A remembered size from an earlier run must not cap it: only memory may split the batch.
     assert (pool.size, pool.growing, pool.measured) == (510, False, 'measured')
+
+
+def test_large_batch_out_of_memory_retries_half_with_the_same_seeds():
+    from types import SimpleNamespace
+    batches = SharedBatchQueue(1, 1)
+    members = [SimpleNamespace(label=f'nlqr_0{i}: ppo-nn', items=__import__('collections').deque(),
+                               outstanding=2) for i in range(2)]
+    group = [(m, j, np.arange(32*j, 32*j+32), 'key') for m in members for j in range(2)]
+    pool = SimpleNamespace(size=128, growing=True)
+    error = RuntimeError('Traceback ...\ntorch.OutOfMemoryError: CUDA out of memory. Tried to allocate 3.89 GiB')
+    assert scheduling._out_of_memory(error) and not scheduling._out_of_memory(RuntimeError('ValueError: x'))
+    batches._retry_smaller(Future(), group, pool)
+    for m in members:  # every piece back with its problem, in order; nothing left outstanding
+        assert [index for index, _ in m.items] == [0, 1] and m.outstanding == 0
+    assert (pool.size, pool.growing) == (64, False)
