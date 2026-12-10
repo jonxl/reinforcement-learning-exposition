@@ -30,7 +30,18 @@ STEADY_WAIT = 30.    # longest wait for running batches to leave warmup before m
 # Algorithms whose seeds of different problems (same config, shape and discount) train in one
 # large batch: their training sees a problem only through batched calls (envs.MixedProblem).
 POOLED = ('ppo-nn', 'ppo-lg', 'td3-nn', 'td3-lg')
+FULL_BATCH = 0.9  # a large batch this close to its size counts as full for growing it
 PROBE_SIZES = Path(os.environ.get('XDG_CACHE_HOME', Path.home()/'.cache'))/'rl-exposition'/'probe_sizes.json'
+
+
+SEED_COSTS = PROBE_SIZES.with_name('seed_costs.json')  # measured memory per seed, same keys
+
+
+def _load_costs():
+    try:
+        return {k: resources.SeedCost(**v) for k, v in json.loads(SEED_COSTS.read_text()).items()}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return {}
 
 
 def _load_sizes():
@@ -257,6 +268,7 @@ class SharedBatchQueue:
         self.plans = {}
         self.problem_pools = {}  # algo + config + shape + discount + devices -> problems sharing large batches
         self.saved_sizes = _load_sizes()  # GPU model + configuration -> size chosen in earlier runs
+        self.saved_costs = _load_costs()  # same keys -> memory per seed measured in earlier runs
         self.batches_done = 0  # real batches finished; waiting jobs re-probe when it changes
         self.probe_log = []
         self.needs = {}
@@ -501,6 +513,28 @@ class SharedBatchQueue:
         self.costs[key] = observed if known is None else resources.SeedCost(
             *(max(a, b) for a, b in zip((known.ram_fixed, known.ram_seed, known.gpu_seed),
                                         (observed.ram_fixed, observed.ram_seed, observed.gpu_seed))))
+        self._remember_cost(key)
+
+    def _restore_cost(self, key):
+        """Memory measured for this key in an earlier run, until this run measures it."""
+        with self.lock:
+            if key not in self.costs:
+                saved = self.saved_costs.get(self._saved_key(key))
+                if saved is not None:
+                    self.costs[key] = saved
+
+    def _remember_cost(self, key):
+        """Called with the lock held."""
+        self.saved_costs[self._saved_key(key)] = self.costs[key]
+        try:
+            SEED_COSTS.parent.mkdir(parents=True, exist_ok=True)
+            temporary = SEED_COSTS.with_suffix(f'.{os.getpid()}.tmp')
+            merged = {**{k: asdict(v) for k, v in _load_costs().items()},
+                      **{k: asdict(v) for k, v in self.saved_costs.items()}}
+            temporary.write_text(json.dumps(merged, indent=1))
+            temporary.replace(SEED_COSTS)
+        except OSError:
+            pass  # Remembering is an optimization; the run itself is unaffected.
 
     @staticmethod
     def _steps_at(samples, t):
@@ -709,7 +743,9 @@ class SharedBatchQueue:
         def context(device):
             """Probe key: every problem is probed for itself (bottom-up), on every device."""
             worker_cfg = replace(cfg, device=device) if hasattr(cfg, 'device') else cfg
-            return worker_cfg, (algo, settings, instance.n_state, instance.n_control, identity, device)
+            key = (algo, settings, instance.n_state, instance.n_control, identity, device)
+            self._restore_cost(key)
+            return worker_cfg, key
 
         def need_for(key, worker_cfg, device, count, lone):
             """Called with the lock held: measured memory if known, else the conservative estimate."""
@@ -843,7 +879,8 @@ class SharedBatchQueue:
         """Join the pool of problems that share large batches; one member leads, the rest wait
         until the leader has trained and saved all of their seeds."""
         with self.lock:
-            pool = self.problem_pools.setdefault(pool_key, SimpleNamespace(members=[], leader=None, error=None, size=None, measured=None))
+            pool = self.problem_pools.setdefault(pool_key, SimpleNamespace(members=[], leader=None, error=None, size=None, measured=None,
+                                                                   best_rate=0., best_size=None, growing=True))
             pool.members.append(member)
         while True:
             with self.lock:
@@ -883,11 +920,10 @@ class SharedBatchQueue:
             if not live and not pending:
                 return
             if live and not pending and idle:
-                unprobed = [m for m in live if m.context(device)[1] not in self.plans]
-                if unprobed:
-                    self._probe_member(algo, device, unprobed[0], live, pool)
+                if pool.size is None and not self._resume_pool(device, pool, live):
+                    self._probe_member(algo, device, live[0], live, pool)  # The pool's only probe.
                     continue
-                group, need, worker_cfg = self._fill_large_batch(algo, device, live)
+                group, need, worker_cfg = self._fill_large_batch(algo, device, live, pool)
                 pieces = []
                 for m, _, chunk, _ in group:
                     if pieces and pieces[-1][0] is m:
@@ -901,25 +937,67 @@ class SharedBatchQueue:
                       ', '.join(f'{m.problem_id} {sum(map(len, cs))}' for m, cs in pieces), flush=True)
                 future = self._submit(device, rollouts._run_mixed_chunk, args, problem=f'{algo} pool',
                                       activity=(label, total, device), need=need)
-                pending[future] = group
+                pending[future] = (group, time.monotonic())
                 continue
             if not pending:
                 time.sleep(.2)  # Another algorithm's batch holds the device.
                 continue
             done, _ = wait(pending, timeout=.2, return_when=FIRST_COMPLETED)
             for future in done:
-                self._deliver_large_batch(future, pending.pop(future))
+                group, started = pending.pop(future)
+                self._deliver_large_batch(future, group, pool)
+                self._grow_pool(pool, sum(len(chunk) for _, _, chunk, _ in group), time.monotonic()-started)
+
+    def _grow_pool(self, pool, seeds, seconds):
+        """Real batches set the size: after a full batch, double while seeds per second still rise
+        by PROBE_GAIN, else return to the best size and keep it. The probe only gives the start."""
+        if not pool.growing or seeds < FULL_BATCH*pool.size or seconds <= 0:
+            return  # Only a (nearly) full batch says anything about the size; chunks rarely fit exactly.
+        rate = seeds/seconds
+        label = pool.members[0].label.rsplit(':', 1)[-1].strip()
+        if rate >= PROBE_GAIN*pool.best_rate:
+            pool.best_rate, pool.best_size = rate, pool.size
+            pool.size *= 2
+            print(f'{label}: large batch of {seeds} seeds ran at {rate:.1f} seeds/s; '
+                  f'trying {pool.size}', flush=True)
+        else:
+            pool.size, pool.growing = pool.best_size, False
+            print(f'{label}: {seeds} seeds ran at {rate:.1f} seeds/s, under {PROBE_GAIN:g}x the best; '
+                  f'keeping {pool.size} seeds per large batch', flush=True)
+            if pool.measured is not None:
+                self._remember_size(pool.measured, pool.size)
+                self._remember_size(self._pool_key(pool.measured), pool.size)
+
+    @staticmethod
+    def _pool_key(key):
+        """A problem's size key without its identity: the pool's batch size depends on shape and
+        GPU, not on which of its problems happened to arrive first."""
+        return (*key[:4], key[-1])
+
+    def _resume_pool(self, device, pool, live):
+        """Skip the probe when an earlier run left both a batch size and measured memory for a
+        problem of this pool. Returns whether the pool is ready to fill."""
+        with self.lock:
+            for m in live:
+                key = m.context(device)[1]
+                size = (self.saved_sizes.get(self._saved_key(self._pool_key(key)))
+                        or self.sizes.get(key) or self.saved_sizes.get(self._saved_key(key)))
+                if size and key in self.costs:
+                    pool.size, pool.measured, pool.growing = size, key, False
+                    print(f'{m.label}: {size} seeds per large batch and measured memory '
+                          f'from an earlier run; no probe', flush=True)
+                    break
+            else:
+                return False
+        self._remember_size(self._pool_key(pool.measured), pool.size)  # outside the lock: it takes it
+        return True
 
     def _probe_member(self, algo, device, member, live, pool):
-        """Bottom-up: probe this problem's batch size and memory once, while the device is idle.
-        The search starts where the previous problem of the pool settled (same shape and config),
-        and until this problem has its own measurement its memory is taken to be that problem's:
-        the worst-case estimate at a warm-started size can exceed the machine and never be admitted."""
+        """Probe the pool's batch size once, on its first problem, while the device is idle.
+        Every other problem is measured by the real large batches it trains in."""
         worker_cfg, key = member.context(device)
 
         def need(n):
-            if key not in self.costs and pool.measured in self.costs:
-                return resources.measured_batch(self.costs[pool.measured], n, device)
             return member.need_for(key, worker_cfg, device, n, n <= first)
 
         first = len(member.items[0][1])
@@ -935,19 +1013,20 @@ class SharedBatchQueue:
                       f'using {first} seeds', flush=True)
                 size = 0
         with self.lock:
-            self.plans[key] = dict(size=size or first, slots=1, final=True)
-            pool.size = size or pool.size
+            pool.size = size or first
             if key in self.costs:
                 pool.measured = key
-        print(f'{member.label}: probed on {device}: up to {size or first} seeds per large batch', flush=True)
+        print(f'{member.label}: probed on {device}: up to {pool.size} seeds per large batch', flush=True)
 
-    def _batch_need(self, algo, device, worker_cfg, group):
-        """Memory of a large batch: each problem's seeds at that problem's measured cost."""
+    def _batch_need(self, algo, device, worker_cfg, group, pool):
+        """Memory of a large batch: each problem's seeds at that problem's measured cost; a problem
+        not yet measured is taken to cost what the pool's measured problem does."""
         counts = {}
         for m, _, chunk, key in group:
             counts.setdefault(key, [m, 0])[1] += len(chunk)
         total = sum(c for _, c in counts.values())
-        costs = [(self.costs.get(key), c) for key, (_, c) in counts.items()]
+        borrowed = self.costs.get(pool.measured)
+        costs = [(self.costs.get(key, borrowed), c) for key, (_, c) in counts.items()]
         if any(cost is None for cost, _ in costs):  # Unmeasured: the conservative estimate.
             return resources.estimate_batch(algo, group[0][0].instance, worker_cfg, total, device)
         combined = resources.SeedCost(
@@ -956,22 +1035,22 @@ class SharedBatchQueue:
             gpu_seed=-(-sum(cost.gpu_seed*c for cost, c in costs)//total))
         return resources.measured_batch(combined, total, device)
 
-    def _fill_large_batch(self, algo, device, live):
+    def _fill_large_batch(self, algo, device, live, pool):
         """Take chunks in problem order until the probed size or free memory is reached; the
         rest carries over to the next large batch. Always takes at least one chunk.
-        The seed cap is the largest probed size: a smaller one only means that probe ran out of
-        seeds, and memory is still checked piece by piece at each problem's measured cost."""
+        The seed cap is the pool's batch size; memory is checked piece by piece at each problem's
+        measured cost, so a problem that needs more memory gets fewer seeds and the rest carry over."""
         group, need, total = [], None, 0
         worker_cfg = None
         with self.lock:
-            cap = max(self.plans[m.context(device)[1]]['size'] for m in live)
+            cap = pool.size
             for m in live:
                 cfg, key = m.context(device)
                 worker_cfg = worker_cfg or cfg
                 while m.items and (not group or total+len(m.items[0][1]) <= cap):
                     index, chunk = m.items[0]
                     trial = group+[(m, index, chunk, key)]
-                    trial_need = self._batch_need(algo, device, worker_cfg, trial)
+                    trial_need = self._batch_need(algo, device, worker_cfg, trial, pool)
                     if group and trial_need is not None and not self._fits(trial_need, device):
                         return group, need, worker_cfg
                     m.items.popleft()
@@ -981,15 +1060,21 @@ class SharedBatchQueue:
                     break
         return group, need, worker_cfg
 
-    def _deliver_large_batch(self, future, group):
+    def _deliver_large_batch(self, future, group, pool):
         """Split a finished large batch back into each problem's saved chunks."""
         result = future.result()
         sizes = [len(chunk) for _, _, chunk, _ in group]
         with self.lock:
             worker = self.assignments.get(future)
+            keys = {key for *_, key in group}
             if worker is not None:
-                for key in {key for *_, key in group}:
-                    self._learn(key, worker, sum(sizes))
+                # One problem: its own measurement. Several: only the batch average per seed is
+                # observable, so it only fills in problems that have no measurement of their own.
+                for key in keys:
+                    if len(keys) == 1 or key not in self.costs:
+                        self._learn(key, worker, sum(sizes))
+                if pool.measured is None:
+                    pool.measured = next(iter(keys))
         parts = [result] if len(group) == 1 else rollouts.split_batch(result, sizes)
         for (m, index, chunk, _), part in zip(group, parts):
             m.completed(index, part)
