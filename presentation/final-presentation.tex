@@ -4,7 +4,7 @@
 \usepackage{amsmath, amssymb}
 \graphicspath{{../utils/assets/}}
 \usepackage{tikz}
-\usetikzlibrary{positioning}
+\usetikzlibrary{positioning, decorations.pathmorphing, shapes.geometric}
 
 % One Dark palette: chalk-coloured text on a dark board.
 \definecolor{odBg}{HTML}{282C34}
@@ -37,6 +37,9 @@
 \newcommand{\act}[1]{\textcolor{odOrange}{#1}}      % action / control
 \newcommand{\opt}[1]{\textcolor{odPurple}{#1}}      % exact optimum
 \newcommand{\learned}[1]{\textcolor{odCyan}{#1}}    % what the agent learns
+\newcommand{\fresh}[1]{{\color{odGreen}\boldsymbol{#1}}} % term just added on this overlay
+\newcommand{\knob}[1]{\textcolor{odYellow}{#1}}     % a coefficient we randomize
+\newcommand{\kn}[1]{\alt<2->{\knob{#1}}{#1}}         % ...lit up from overlay 2 on
 
 % A slide part still to be written: shows what belongs there.
 \newcommand{\placeholder}[1]{\begin{alertblock}{To write}#1\end{alertblock}}
@@ -107,6 +110,30 @@
   \end{itemize}
 \end{frame}
 
+\subsection{Optimal control: a walk to Baruch}
+
+\begin{frame}{Optimal Control: A Walk to Baruch}
+  \centering
+  \only<1>{\includegraphics[width=0.86\linewidth]{madison-analogy.png}}%
+  \only<2>{\includegraphics[width=0.86\linewidth]{madison-paths-1.png}}%
+  \only<3>{\includegraphics[width=0.86\linewidth]{madison-paths-2.png}}%
+  \only<4->{\includegraphics[width=0.86\linewidth]{madison-paths-3.png}}\\[0.5em]
+  \begin{overlayarea}{\linewidth}{2.4cm}
+    \raggedright
+    \only<1>{Walk from \textbf{Madison Square Park} to \textbf{Baruch College}:
+      through the park, around it, down different streets.}
+    \only<2>{Many paths. Score each one by a \cost{cost}: the distance still
+      left to Baruch, or the time it took to get there.}
+    \only<3>{\cost{Bad paths} cost more. The walker is rewarded for getting
+      closer and closer to Baruch.}
+    \only<4>{The \opt{best path} is the \opt{optimal policy}: what to do at every
+      corner. Finding it is the core idea of reinforcement learning.}
+    \only<5>{The \opt{optimal} is what every RL algorithm is chasing.\\[0.3em]
+      {\small\color{odComment} Here the choices are \emph{discrete}: streets and
+      intersections. The continuous version of the same idea is the HJB equation.}}
+  \end{overlayarea}
+\end{frame}
+
 \subsection{The curse of dimensionality}
 
 \begin{frame}{The Curse of Dimensionality}
@@ -129,10 +156,6 @@
   \centering
   {\Large Can we measure the performance of reinforcement
   learning algorithms with machine precision\ldots}
-  \pause
-  \vspace{1.5em}
-
-  {\Large\bfseries\color{odYellow} \ldots and what about an infinite number of seeds?}
 \end{frame}
 
 \begin{frame}{We Stand on the Shoulders of Giants}
@@ -140,15 +163,101 @@
   \includegraphics[width=\linewidth]{bakimeme-henderson.png}
 \end{frame}
 
-\begin{frame}{Verifying Versus Solving}
+\begin{frame}
+  \centering
+  {\Large\color{odComment} Can we measure the performance of reinforcement
+  learning algorithms with machine precision\ldots}
+  \vspace{1.5em}
+
+  {\Large\bfseries\color{odYellow} \ldots and what about an infinite number of seeds?}
+\end{frame}
+
+\begin{frame}{How Do We Measure RL Now?}
+  Papers score algorithms on benchmark environments, for example
+  \textbf{Agyei, Sarhadi \& Polani (2025)}:
+  \begin{center}
+    \scriptsize
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabular}{lll}
+      \textbf{Environment} & \textbf{Model} & \textbf{Task} \\ \hline
+      Chemical reactor (CSTR) & linear, non-minimum phase & step tracking \\
+      Two-mass spring (ACC 1992) & linear state space & step tracking \\
+      REMUS underwater vehicle, yaw & \cost{nonlinear} & step tracking \\
+      Crazyflie quadrotor, altitude & reduced linear model & multi-step tracking \\
+    \end{tabular}
+  \end{center}
   \begin{itemize}
-    \item \textbf{Solve} for $\val{V}$ from the dynamics: no closed form for nonlinear
-          systems, and exponentially harder per dimension
-    \item \textbf{Verify} a given $\val{V}$: plug it into the Bellman equation and see
-          if it holds
-    \item Same as convexity: checking a Hessian $\succeq 0$ is easy,
-          finding the minimum is the work
+    \item Or the OpenAI Gym suite \textbf{(Brockman et al., 2016)}: CartPole, Pendulum, MuJoCo, \ldots
+    \item Scores are compared with a baseline (LQI) or with each other
+    \item \cost{No known optimal solution}: we see which algorithm is \emph{better},
+          not how far any of them is from the \emph{best}
   \end{itemize}
+  {\tiny\color{odComment} Agyei, Sarhadi \& Polani, \emph{Deep RL in applied control:
+  challenges, analysis, and insights}, arXiv:2507.08196.
+  Brockman et al., \emph{OpenAI Gym}, arXiv:1606.01540.}
+\end{frame}
+
+\begin{frame}<1-4>{The Environments, in Motion}
+  \centering
+  \begin{tikzpicture}[lbl/.style={font=\scriptsize, odComment, align=center},
+                      body/.style={draw=odFg, thick}, x=1cm, y=1cm]
+    \foreach \s in {1,...,4} {
+      \only<\s>{
+        % --- Chemical reactor: liquid concentration rises to the setpoint line.
+        \begin{scope}[shift={(0,2.6)}]
+          \fill[odOrange, opacity=0.15+0.15*\s] (-0.6,-0.8) rectangle (0.6,-0.8+0.3*\s);
+          \draw[body] (-0.6,0.6) -- (-0.6,-0.8) -- (0.6,-0.8) -- (0.6,0.6);
+          \draw[dashed, odPurple] (-0.75,0.25) -- (0.75,0.25);
+          \draw[odFg, thick] (0,0.9) -- (0,-0.3);
+          \draw[odFg, thick, rotate around={45*\s:(0,-0.3)}] (-0.3,-0.3) -- (0.3,-0.3);
+          \draw[->, odBlue, thick] (-1.1,0.5) -- (-0.65,0.5);
+          \node[lbl] at (0,-1.2) {chemical reactor};
+        \end{scope}
+        % --- Two-mass spring: the masses oscillate.
+        \begin{scope}[shift={(4,2.6)}]
+          \pgfmathsetmacro{\a}{0.25*sin(90*\s)}
+          \pgfmathsetmacro{\b}{-0.25*sin(90*\s)}
+          \draw[odComment] (-1.6,-0.35) -- (1.6,-0.35);
+          \draw[body, fill=odBlue!40] (-1.1+\a,-0.35) rectangle (-0.5+\a,0.25);
+          \draw[body, fill=odCyan!40] (0.5+\b,-0.35) rectangle (1.1+\b,0.25);
+          \draw[odFg, decorate, decoration={coil, aspect=0.4, segment length=3pt, amplitude=3pt}]
+            (-0.5+\a,-0.05) -- (0.5+\b,-0.05);
+          \node[lbl] at (0,-1.2) {two-mass spring};
+        \end{scope}
+        % --- REMUS: the vehicle yaws towards the commanded heading.
+        \begin{scope}[shift={(8,2.6)}]
+          \draw[dashed, odPurple, ->] (0,0) -- (40:1.1);
+          \begin{scope}[rotate=10*\s]
+            \draw[body, fill=odYellow!35] (0,0) ellipse (0.8 and 0.22);
+            \draw[body] (-0.8,0) -- (-1.0,0.22) (-0.8,0) -- (-1.0,-0.22);
+          \end{scope}
+          \node[lbl] at (0,-1.2) {underwater vehicle (yaw)};
+        \end{scope}
+        % --- Crazyflie: the quadrotor climbs through altitude steps.
+        \begin{scope}[shift={(0,-0.9)}]
+          \foreach \h in {0.3,0.8,1.3} {\draw[dashed, odPurple] (-0.9,\h-0.8) -- (0.9,\h-0.8);}
+          \pgfmathsetmacro{\z}{-0.8+0.32*\s}
+          \draw[body] (-0.5,\z) -- (0.5,\z);
+          \fill[odFg] (0,\z) circle (0.08);
+          \draw[odCyan, thick] (-0.75,\z+0.08) -- (-0.25,\z+0.08) (0.25,\z+0.08) -- (0.75,\z+0.08);
+          \node[lbl] at (0,-1.2) {quadrotor (altitude)};
+        \end{scope}
+        % --- Gym CartPole: the cart moves and the pole sways.
+        \begin{scope}[shift={(4,-0.9)}]
+          \pgfmathsetmacro{\c}{0.3*sin(90*\s)}
+          \pgfmathsetmacro{\t}{12*cos(90*\s)}
+          \draw[odComment] (-1.5,-0.6) -- (1.5,-0.6);
+          \draw[body, fill=odGreen!35] (-0.4+\c,-0.6) rectangle (0.4+\c,-0.2);
+          \draw[odOrange, very thick] (\c,-0.2) -- ++(90+\t:1.1);
+          \node[lbl] at (0,-1.2) {Gym CartPole};
+        \end{scope}
+        % --- What none of them have.
+        \begin{scope}[shift={(8,-0.9)}]
+          \node[font=\small, odRed, align=center] at (0,-0.2) {optimal cost $\opt{J^\star}$:\\unknown};
+        \end{scope}
+      }
+    }
+  \end{tikzpicture}
   \bridge{so we need problems whose answer we already know}
 \end{frame}
 
@@ -156,13 +265,57 @@
 \section{Problems with Known Answers}
 
 \begin{frame}{Linear-Quadratic Regulator (LQR)}
+  \centering
+  \begin{overlayarea}{\linewidth}{3.6cm}
+    \centering
+    % Steps 1-3: the dynamics, one term at a time.
+    \only<1>{\[ x_{t+1} = x_t \]}
+    \only<2>{\[ x_{t+1} = \fresh{A}\, x_t \]}
+    \only<3>{\[ x_{t+1} = A x_t + \fresh{B u_t} \]}
+    \only<4-5>{\[ x_{t+1} = A x_t + B \act{u_t} \]}
+    % Step 4: the cost, one term at a time.
+    \only<4>{\[ \sum_{t=0}^{\infty} \fresh{x_t^\top Q\, x_t} \]}
+    \only<5>{\[ \sum_{t=0}^{\infty} \left( \cost{x_t^\top Q\, x_t}
+      + \fresh{u_t^\top R\, u_t} \right) \]}
+    \only<6>{
+      \[ \fresh{\opt{J^\star} = \min_{u_0, u_1, \dots}} \sum_{t=0}^{\infty}
+        \left( \cost{x_t^\top Q\, x_t} + \cost{\act{u_t}^\top R\, \act{u_t}} \right) \]
+      \[ \fresh{\text{subject to}}\quad x_{t+1} = A x_t + B \act{u_t} \]
+    }
+  \end{overlayarea}
+  \begin{overlayarea}{\linewidth}{2.2cm}
+    \raggedright
+    \only<1>{Nothing is happening: the next state is exactly the previous state.}
+    \only<2>{$A$: the state changes on its own. The natural evolution of the
+      system, with no outside influence.}
+    \only<3>{$\act{u_t}$: the control we apply. $B$: how much the state changes
+      because of it. This term is the effect of our control.}
+    \only<4>{$x_t^\top Q\, x_t$: penalizes being far from the target state.}
+    \only<5>{$\act{u_t}^\top R\, \act{u_t}$: penalizes using a lot of control effort.}
+    \only<6>{$\opt{J^\star}$: the lowest total cost we can achieve over all control
+      sequences, given the dynamics.}
+  \end{overlayarea}
+\end{frame}
+
+\begin{frame}{LQR: The Known Answer}
   The classic problem with a known answer: linear dynamics, quadratic cost.
+  With a discount $\gamma$ (as in our experiments), the cost of a policy is
+  \[
+    \learned{J(\pi)} = \sum_{t=0}^{\infty} \gamma^t \left( x_t^\top Q x_t
+      + \act{u_t}^\top R\, \act{u_t} \right)
+  \]
   \begin{itemize}
     \item Guess $\val{V(x)} = x^\top \opt{P} x$, and the Bellman equation closes exactly
-          (the Riccati equation)
+          (the Riccati equation):
   \end{itemize}
   \[
-    \act{u^\star} = -\opt{K^\star} x, \qquad \opt{J^\star} = x_0^\top \opt{P} x_0
+    \opt{P} = Q + \gamma A^\top \opt{P} A
+      - \gamma^2 A^\top \opt{P} B \,(R + \gamma B^\top \opt{P} B)^{-1} B^\top \opt{P} A
+  \]
+  \[
+    \act{u^\star} = -\opt{K^\star} x, \qquad
+    \opt{K^\star} = \gamma (R + \gamma B^\top \opt{P} B)^{-1} B^\top \opt{P} A, \qquad
+    \opt{J^\star} = x_0^\top \opt{P} x_0
   \]
   \begin{itemize}
     \item The optimal policy and its cost, to machine precision
@@ -224,6 +377,108 @@
     \item Our suite: $g(x)$ bent with $\cos(k x_1)$, ten random problems, each with an
           exact $\opt{J^\star}$
   \end{itemize}
+  \bridge{the full derivation (brace yourself)}
+\end{frame}
+
+\begin{frame}{\textcolor{odRed}{Boo! Converse Optimality!}\hfill
+  \begin{tikzpicture}[baseline=0.1cm, scale=0.45]
+    \fill[odFg] (0,0) -- (0,0.9) arc (180:0:0.6) -- (1.2,0) -- (1.0,0.2)
+      -- (0.8,0) -- (0.6,0.2) -- (0.4,0) -- (0.2,0.2) -- cycle;
+    \fill[odBg] (0.38,1.05) circle (0.11) (0.82,1.05) circle (0.11);
+    \fill[odBg] (0.6,0.6) ellipse (0.12 and 0.17);
+  \end{tikzpicture}}
+  \footnotesize
+  \textbf{1. Choose the answer first.}
+  \[
+    P = \operatorname{diag}(\kn{p_1}, \kn{p_2}), \qquad Q = \kn{\beta} P, \qquad
+    \opt{V^\star(x)} = x^\top P x
+  \]
+  \textbf{2. Build the problem around it.}
+  \begin{gather*}
+    g(x) = \kn{p} \cos(\kn{k}\, x_1), \qquad
+    \theta(x) = \kn{\theta_0} + \kn{\alpha} \tanh(\kn{\kappa}\, x_1 x_2), \\
+    D(x) = \kn{r} + \gamma \kn{p_2}\, g(x)^2, \qquad
+    M(x) = \operatorname{diag}\!\Bigl(\gamma \kn{p_1},\ \tfrac{\gamma \kn{p_2} \kn{r}}{D(x)}\Bigr), \\
+    f(x) = M(x)^{-1/2}\, \mathcal R\bigl(\theta(x)\bigr) \sqrt{1 - \kn{\beta}}\; P^{1/2} x, \\
+    x_{t+1} = f(x_t) + \begin{pmatrix} 0 \\ g(x_t) \end{pmatrix} \act{u_t}, \qquad
+    \cost{\ell(x, \act{u})} = \kn{\beta}\, x^\top P x + \kn{r}\, \act{u}^2
+  \end{gather*}
+  \textbf{3. Check it is exact.} Rotation keeps length, so
+  $f^\top M f = (1 - \kn{\beta})\, V$. Complete the square:
+  \[
+    \cost{\ell(x, \act{u})} + \gamma\, V(x_{t+1}) - V(x)
+      = D(x) \bigl(\act{u} - \act{u^\star(x)}\bigr)^2 \ge 0, \qquad
+    \act{u^\star(x)} = -\frac{\gamma \kn{p_2}\, g(x) f_2(x)}{D(x)}
+  \]
+  \[
+    \Rightarrow\quad \opt{V^\star(x)} = x^\top P x \ \text{exactly}, \qquad
+    \opt{J^\star(x_0)} = \kn{p_1} + \kn{p_2}
+  \]
+  \uncover<2>{\centering\small Every \knob{yellow} symbol is a knob we can turn:
+  \knob{nine numbers}, and the answer stays exact.\par}
+\end{frame}
+
+\begin{frame}{Reverse-Engineered Coefficients}
+  \centering
+  {\large\bfseries\color{odYellow} RANDOMIZE ALL THE COEFFICIENTS}\\[0.4em]
+  \begin{tikzpicture}[k/.style={font=\small, odYellow}, x=1cm, y=1cm]
+    % The nine knobs, scattered.
+    \node[k, rotate=10]  at (0.9,4.0) {$p_1 \sim \mathcal U[1.5, 3]$};
+    \node[k, rotate=-7]  at (3.2,3.8) {$p_2 \sim \mathcal U[1, 2]$};
+    \node[k, rotate=5]   at (5.5,4.0) {$\beta \sim \mathcal U[.65, .8]^{\ast}$};
+    \node[k, rotate=-8]  at (0.9,2.6) {$r \sim \mathcal U[.8, 1.4]$};
+    \node[k, rotate=9]   at (3.2,2.7) {$p \sim \mathcal U[.35, .65]$};
+    \node[k, rotate=-6]  at (5.5,2.5) {$k \sim \mathcal U[.7, 1.5]$};
+    \node[k, rotate=6]   at (0.9,1.2) {$\theta_0 \sim \mathcal U[.2, .8]$};
+    \node[k, rotate=-9]  at (3.2,1.3) {$\alpha \sim \mathcal U[.7, 1.5]$};
+    \node[k, rotate=8]   at (5.5,1.2) {$\kappa \sim \mathcal U[1, 2.5]$};
+    % Roll the dice.
+    \uncover<2->{
+      \begin{scope}[shift={(6.8,2.9)}, rotate=15]
+        \draw[odFg, thick, rounded corners=2pt] (0,0) rectangle (0.6,0.6);
+        \foreach \q in {(0.15,0.15),(0.3,0.3),(0.45,0.45)} {\fill[odFg] \q circle (0.05);}
+      \end{scope}
+      \begin{scope}[shift={(7.0,1.8)}, rotate=-20]
+        \draw[odFg, thick, rounded corners=2pt] (0,0) rectangle (0.6,0.6);
+        \foreach \q in {(0.15,0.15),(0.45,0.15),(0.15,0.45),(0.45,0.45)} {\fill[odFg] \q circle (0.05);}
+      \end{scope}
+      \draw[->, very thick, odBlue] (7.75,2.5) -- (8.3,2.5)
+        node[midway, above, font=\tiny, odComment] {roll};
+    }
+    % What comes out.
+    \uncover<3->{
+      \node[draw=odComment, rounded corners, align=center, font=\scriptsize, inner sep=4pt]
+        at (9.3,2.5) {a new $f(x)$, $g(x)$:\\ a \textbf{new}\\ \textbf{environment}\\[3pt]
+        $\opt{J^\star} = p_1 + p_2$\\ \opt{still exact}};
+    }
+  \end{tikzpicture}\\[0.2em]
+  {\scriptsize\color{odComment} Like the reverse engineers: keep what must run
+  ($\opt{V^\star}$), rebuild everything else. $^{\ast}\beta$ is nudged up so the
+  system always settles.}
+  \bridge{every roll is a new problem}
+\end{frame}
+
+\begin{frame}{Our Nonlinear Problem Generator}
+  \centering
+  Ten rolls of the dice: ten environments, each with its exact answer.\\[0.6em]
+  \begin{tikzpicture}[x=1cm, y=1cm]
+    \foreach \i/\J [count=\n from 0] in
+        {00/3.725, 01/4.718, 02/3.372, 03/4.657, 04/4.118,
+         05/4.063, 06/3.154, 07/3.669, 08/4.115, 09/3.775} {
+      \pgfmathtruncatemacro{\col}{mod(\n, 5)}
+      \pgfmathtruncatemacro{\row}{\n / 5}
+      \pgfmathtruncatemacro{\stp}{\row + 1}
+      \uncover<\stp->{
+        \node[inner sep=0] (p\n) at (\col * 2.15, -\row * 2.15)
+          {\includegraphics[width=2.05cm, trim=0 2 359 330, clip]%
+            {../notes/nonlinear-problems/figures/nlqr_\i.pdf}};
+        \node[below, font=\tiny, odComment] at (p\n.south)
+          {nlqr\_\i: $\opt{J^\star} = \J$};
+      }
+    }
+  \end{tikzpicture}\\[0.3em]
+  {\scriptsize\color{odComment} Contours of the known value $\opt{V^\star(x)} = x^\top P x$
+  and the exact optimal path from $x_0 = (1, -1)$. Different dynamics, different paths.}
   \bridge{now every policy can be graded exactly}
 \end{frame}
 
@@ -235,9 +490,11 @@
     \begin{column}{0.5\linewidth}
       Score any policy $\pi$ against the exact optimum:
       \[
-        g(\pi) = 1 - \frac{\opt{J^\star}}{\learned{J(\pi)}}
+        g(\pi) = \frac{\learned{J(\pi)} - \opt{J^\star}}{\learned{J(\pi)}}
+               = 1 - \frac{\opt{J^\star}}{\learned{J(\pi)}}
       \]
       \begin{itemize}
+        \item A percent change: the share of the cost paid above the optimum
         \item $g = 0$: optimal; $g = 0.5$: twice the optimal cost
         \item Measure $g$ at checkpoints during training: a \emph{learning curve}
         \item $\opt{J^\star}$ only grades: the agent never sees it
@@ -260,41 +517,47 @@
   \bridge{who are we grading?}
 \end{frame}
 
-\begin{frame}{Monte Carlo Control}
-  \textbf{Idea:} try moves, average the results in a table
-  \begin{itemize}
-    \item Table $Q(s, \act{a})$ over binned states and a grid of actions
-    \item No model, no function approximation
-  \end{itemize}
-\end{frame}
-
-\begin{frame}{PPO: Proximal Policy Optimization}
-  \textbf{Idea:} improve the policy in small, clipped steps
-  \begin{itemize}
-    \item PPO-LG: linear-Gaussian policy $\act{u} \sim \mathcal{N}(-\learned{K} x, \sigma^2)$;
-          the learned $\learned{K}$ can reach $\opt{K^\star}$, so $g = 0$ is possible
-    \item PPO-NN: Gaussian policy and critic, both small neural networks,
-          needed once $\act{u^\star(x)}$ is nonlinear
-  \end{itemize}
-\end{frame}
-
-\begin{frame}{TD3: Twin Delayed DDPG}
-  \textbf{Idea:} learn what each action is worth, then act on it
-  \begin{itemize}
-    \item Two critics; takes the pessimistic one to avoid overestimating
-    \item TD3-LG: deterministic linear policy $\act{u} = -\learned{K} x$, quadratic critics
-    \item TD3-NN: 400--300 ReLU policy with bounded output, neural critics
-  \end{itemize}
-\end{frame}
-
-\begin{frame}{TD-MPC2: Model-Based Planning}
-  \textbf{Idea:} learn a model of the system, then plan ahead with it
-  \begin{itemize}
-    \item TD-MPC2-LG: linear dynamics, quadratic cost and twin quadratic critics,
-          linear-Gaussian prior; runs on every registered problem
-    \item TD-MPC2-NN: latent dynamics, cost model and critic ensemble;
-          sampling-based planner
-  \end{itemize}
+\begin{frame}{The Algorithm Compass}
+  \centering
+  \begin{tikzpicture}[x=1cm, y=1cm,
+      end/.style={font=\scriptsize, odFg},
+      quad/.style={font=\tiny, odComment!70},
+      ref/.style={circle, fill=odComment, inner sep=1.6pt},
+      ours/.style={circle, fill=odCyan, inner sep=2.2pt},
+      model/.style={diamond, fill=odCyan, inner sep=2pt},
+      rlbl/.style={font=\tiny, odComment},
+      olbl/.style={font=\scriptsize\bfseries, odCyan}]
+    % Axes and their ends.
+    \draw[odComment, thin] (-3.6,0) -- (3.6,0);
+    \draw[odComment, thin] (0,-2.5) -- (0,2.5);
+    \node[end, anchor=east] at (-3.65,0) {on-policy};
+    \node[end, anchor=west] at (3.65,0) {off-policy};
+    \node[end, anchor=south] at (0,2.5) {value-based};
+    \node[end, anchor=north] at (0,-2.5) {policy-based};
+    % Quadrants, lightly.
+    \node[quad] at (3.3,2.2) {I};
+    \node[quad] at (-3.3,2.2) {II};
+    \node[quad] at (-3.3,-2.2) {III};
+    \node[quad] at (3.3,-2.2) {IV};
+    % Reference algorithms, in grey.
+    \uncover<2->{
+      \node[ref, label={[rlbl]right:Q-learning}] at (2.3,1.8) {};
+      \node[ref, label={[rlbl]right:DQN}]        at (1.3,1.2) {};
+      \node[ref, label={[rlbl]right:SARSA}]      at (-2.4,1.6) {};
+      \node[ref, label={[rlbl]right:REINFORCE}]  at (-2.6,-1.9) {};
+      \node[ref, label={[rlbl]right:DDPG}]       at (2.6,-1.0) {};
+      \node[ref, label={[rlbl]right:SAC}]        at (1.3,-1.4) {};
+    }
+    % Ours, one at a time.
+    \uncover<3->{\node[ours, label={[olbl]right:Monte Carlo}] at (-1.9,0.9) {};}
+    \uncover<4->{\node[ours, label={[olbl]right:PPO}]         at (-1.4,-0.6) {};}
+    \uncover<5->{\node[ours, label={[olbl]right:TD3}]         at (2.0,-0.45) {};}
+    \uncover<6->{\node[model, label={[olbl]right:TD-MPC2}]    at (0.8,0.5) {};
+      \node[font=\tiny, odComment] at (1.6,0.2) {(learns a model)};}
+  \end{tikzpicture}\\[0.4em]
+  {\scriptsize\color{odComment} \learned{Ours} in colour, others in grey for reference.
+  Each of ours comes as \textbf{-LG} (linear-Gaussian: can reach $\opt{K^\star}$, so
+  $g = 0$ is possible) and \textbf{-NN} (neural networks, for nonlinear $\act{u^\star(x)}$).}
   \bridge{how many seeds is enough?}
 \end{frame}
 
