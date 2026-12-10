@@ -115,6 +115,11 @@ def check_resources(need, snapshot, reserved=MemoryNeed(0), *, ram_headroom=2*Gi
 
 
 def read_snapshot(device):
+    if os.name == 'nt':
+        from platform_support.windows import available_memory
+        available, total = available_memory()
+        free_gpu, total_gpu = gpu.memory_available(device) if device != 'cpu' else (0, 0)
+        return Snapshot(available, total, free_gpu, total_gpu)
     fields = {}
     for line in Path('/proc/meminfo').read_text().splitlines():
         key, value = line.split(':',1)
@@ -150,10 +155,10 @@ def estimate_batch(algo, problem, cfg, count, device):
         host += 3*8*count*min(1000,cfg.total_steps)*(2*m+cfg.batch_size*(1+m))
         if neural:
             h = cfg.hidden_sizes
-            dims = (n,*h,m)
+            dims = (n,*h,2*m if algo == 'sac-nn' else m)
             actor = sum((a+1)*b for a,b in zip(dims,dims[1:]))
             dims = (n+m,*h,1)
-            critic = sum((a+(m if i else 0)+1)*b for i,(a,b) in enumerate(zip(dims,dims[1:])))
+            critic = sum((a+(m if i and algo != 'sac-nn' else 0)+1)*b for i,(a,b) in enumerate(zip(dims,dims[1:])))
             width = 8 if cfg.precision == 'float64' or (cfg.precision == 'auto' and device == 'cpu') else 4
             tensor = count*width*(10*(actor+2*critic)+16*cfg.batch_size*sum(h))
     elif algo.startswith('td-mpc2'):
@@ -200,6 +205,9 @@ def worker_record(path):
 
 
 def resident_bytes(pid):
+    if os.name == 'nt':
+        from platform_support.windows import resident_bytes as windows_resident_bytes
+        return windows_resident_bytes(pid)
     try:
         for line in Path(f'/proc/{pid}/status').read_text().splitlines():
             if line.startswith('VmRSS:'):
@@ -211,6 +219,9 @@ def resident_bytes(pid):
 
 def descendant_pids(pid):
     """Include children created from any worker thread (e.g. compiler pools)."""
+    if os.name == 'nt':
+        from platform_support.windows import descendant_pids as windows_descendants
+        return windows_descendants(pid)
     found, pending = set(), [pid]
     while pending:
         current = pending.pop()
@@ -231,6 +242,9 @@ def process_tree_memory(pid):
     Do not fall back to RSS for admission credits: shared pages could be counted
     several times. Missing observations therefore reserve the full estimate.
     """
+    if os.name == 'nt':
+        from platform_support.windows import private_tree_memory
+        return private_tree_memory(pid)
     total = 0
     for child in descendant_pids(pid):
         try:

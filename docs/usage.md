@@ -188,6 +188,64 @@ software versions with results you want to reproduce.
 
 ## Hardware setup and seed batching
 
+### Native Windows and WSL
+
+The same Python entry points work in native Windows and Linux/WSL. Selection uses
+the Python process's operating system (`os.name`), not the host computer: Windows
+Python selects `platform_support/windows.py`; Linux Python inside WSL retains the
+existing Linux paths. No WSL installation or algorithm-specific Windows fork is
+required. In PowerShell, use a single line rather than Bash's `\` continuation:
+
+```powershell
+python scripts/run.py devices
+```
+
+This installs/checks the isolated hardware environment and probes the GPU without
+starting training. Once prepared, its interpreter can also be used directly:
+
+```powershell
+.\.venv-hardware\Scripts\python.exe main.py devices
+```
+
+Windows uses nonblocking `msvcrt` file locks, `psutil` memory/process measurements,
+and worker Job Objects that stop descendants on normal exit, crashes and forced
+cancellation. Admission credits use private resident bytes (USS), excluding shared
+pages; this can admit fewer batches than Linux's proportional-memory measurement.
+Missing process measurements retain conservative reservations. A Job Object setup
+failure is reported, rather than running workers without descendant cleanup.
+`psutil` is a Windows-only dependency; Linux dependencies and lock behavior stay
+unchanged.
+
+Native Windows executes the existing Adam tensor equations eagerly, without
+requiring Inductor/Triton or a C++ compiler installation. Linux/WSL retains the
+compiled optimizer. Network sizes, training controls, losses, precision and seed
+streams are not changed. Eager versus fused execution can change throughput and
+floating-point rounding; cross-platform runs are not promised bit-identical.
+Windows batched tensor reductions can also differ by a few float64 ulps with
+batch width; the parameter batching regression allows four relative machine
+epsilons there, while metric checks and Linux exactness checks remain unchanged.
+Saved per-seed optimizer provenance reports `eager_windows` or `compiled`, and the
+run hashes include the platform-support source. Windows CPU and GPU training use
+the same Windows backend selection. No environment variable silently switches
+the backend.
+
+Cancellation restarts interrupted seed batches on resume; it does not save their
+replay or optimizer state mid-training. This matches the existing resume contract.
+The optional shell report/build helpers (`*.sh`) still require a Bash environment;
+the Python experiment commands do not. On native Windows, compile generated
+LaTeX directly with your installed TeX tools if Bash is unavailable.
+
+For development, install pytest in the chosen environment and run the suite with
+a repository-local temporary directory (also keeps generated LaTeX paths away
+from sandbox-specific temporary-directory characters):
+
+```powershell
+.\.venv-hardware\Scripts\python.exe -m pytest tests --basetemp tmp/pytest-windows
+```
+
+The POSIX Bash-wrapper test is excluded on native Windows; the Python command,
+lock, memory, worker-lifecycle and numerical optimizer tests still run.
+
 ```sh
 python scripts/run.py devices
 python scripts/run.py run --algo ppo-nn --seeds 64 --seed-batch-size 8 --workers-per-gpu 2

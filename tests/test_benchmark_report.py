@@ -75,7 +75,7 @@ def test_grouped_report_reuses_runs_and_binds_all_views(tmp_path, monkeypatch):
     out = benchmarks.comparison_report([tmp_path/'lqr', tmp_path/'nlqr'], tmp_path/'report')
     assert len(loaded) == 2*len(VARIANTS)
     assert rendered[0] == ['ppo-lg', 'td-mpc2-lg', 'td3-lg', 'monte_carlo', 'sac-lg']
-    assert rendered[1] == ['ppo-nn', 'td-mpc2-nn', 'td3-nn', 'monte_carlo']
+    assert rendered[1] == ['ppo-nn', 'td-mpc2-nn', 'td3-nn', 'monte_carlo', 'sac-nn']
     assert rendered[2] == list(VARIANTS)
     assert (out/'benchmark.tex').read_text().count('\\input{') == 6
 
@@ -90,6 +90,7 @@ def test_million_step_matched_presets_have_no_rounding():
         assert cfg.total_steps % quantum == 0
 
 
+@pytest.mark.skipif(os.name == 'nt', reason='POSIX Bash wrapper; native Python CLI is tested separately')
 def test_comparison_script_controls_and_report_only(tmp_path):
     executable = tmp_path/'python'
     log = tmp_path/'commands'
@@ -128,7 +129,7 @@ def test_single_seed_report_includes_every_variant(tmp_path):
     assert '400-300' in report['algorithm_roles']['td3-nn']
     for name in names:
         assert report['algorithms'][name]['single_seed'] == 3
-    assert len(report['figures']) == 12  # paginated panels plus ECDF and success rates
+    assert len(report['figures']) == 14  # paginated panels plus ECDF and success rates
     assert 'seeds_and_mean_04' in {f['stem'] for f in report['figures']}
 
 

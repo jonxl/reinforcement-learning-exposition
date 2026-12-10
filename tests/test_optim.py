@@ -1,6 +1,7 @@
 """Shared optimizers agree with independent reference Adam runs per seed."""
 
 import numpy as np
+import os
 import pytest
 import torch
 
@@ -11,7 +12,7 @@ from utils.optim import NumpyAdam, TorchAdam, _adam_tensors
 @pytest.mark.parametrize('device', ['cpu', pytest.param('cuda:0', marks=pytest.mark.skipif(
     not torch.cuda.is_available(), reason='requires GPU'))])
 @pytest.mark.parametrize('dtype', [torch.float32, torch.float64])
-def test_compiled_matches_eager_masked_state(device, dtype):
+def test_selected_backend_matches_eager_masked_state(device, dtype):
     generator = torch.Generator().manual_seed(42)
     initial = [torch.randn(shape, generator=generator, dtype=dtype).to(device)
                for shape in ((3, 4, 5), (3, 5))]
@@ -39,10 +40,10 @@ def test_compiled_matches_eager_masked_state(device, dtype):
                 torch.testing.assert_close(before[~mask], b[~mask], rtol=0, atol=0)
 
 
-def test_compilation_is_unconditional(monkeypatch):
+def test_backend_is_selected_by_platform_not_environment(monkeypatch):
     monkeypatch.setenv('RL_ADAM_BACKEND', 'eager')  # Obsolete setting has no effect.
     optimizer = TorchAdam([torch.ones(2, 3)], .001)
-    assert optimizer._tensor_update is not _adam_tensors
+    assert (optimizer._tensor_update is _adam_tensors) == (os.name == 'nt')
 
 
 @pytest.mark.parametrize('maximize', [False, True])

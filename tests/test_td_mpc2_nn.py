@@ -1,6 +1,7 @@
 from dataclasses import asdict
 import copy
 import json
+import os
 
 import numpy as np
 import torch
@@ -49,7 +50,10 @@ def test_seed_results_independent_of_batching():
     for i,seed in enumerate([3,7]):
         alone=train(problem,[seed],config())
         for key in ('gaps','model_parameters','training_stage_reward','updates'):
-            np.testing.assert_allclose(together[key][i],alone[key][0],rtol=0,atol=0,equal_nan=True)
+            # Windows eager/SIMD reductions can differ by a few float64 ulps
+            # with batch width. Keep all other metrics and Linux checks exact.
+            rtol = 4*np.finfo(np.float64).eps if os.name == 'nt' and key == 'model_parameters' else 0
+            np.testing.assert_allclose(together[key][i],alone[key][0],rtol=rtol,atol=0,equal_nan=True)
     assert (together['updates'][:,-1] == 3).all()
     assert (together['training_reward_count'][:,-1] == 8).all()
 

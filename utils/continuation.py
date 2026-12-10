@@ -2,7 +2,14 @@
 
 from itertools import zip_longest
 from pathlib import Path
-import fcntl
+import os
+if os.name == 'nt':
+    from platform_support.windows import lock_exclusive
+else:
+    import fcntl
+
+    def lock_exclusive(stream):
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
 import json
 import shutil
 
@@ -95,7 +102,7 @@ def continue_comparison(source, destination, device='auto', inspect_only=False, 
         return
     destination.mkdir(parents=True,exist_ok=True)
     with (destination/'.continuation.lock').open('w') as lock:
-        fcntl.flock(lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_exclusive(lock)
         marker = destination/'continuation.json'
         if marker.exists():
             if json.loads(marker.read_text())['source'] != str(source):
@@ -226,7 +233,7 @@ def comparison(root, *, resume=False, device='auto', seed_batch_size='auto',
             json.dumps(dict(schema=1, seeds=seeds, steps_per_seed=steps,
                             groups=list(selected_groups), algorithms=algorithms)).encode()))
     with (root/'.continuation.lock').open('w') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_exclusive(lock)
         controls = dict(seeds=seeds, steps=steps, checkpoints=100, master_seed=0)
         # Stage manifests so interruption during generation is recoverable.
         for group in selected_groups:

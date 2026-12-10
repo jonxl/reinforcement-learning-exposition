@@ -138,12 +138,12 @@ def save_batch(directory, index, seeds, result, context=None):
 def provenance():
     """Record numerical-library versions and the source used to start this run."""
     root = Path(__file__).resolve().parents[1]
-    sources = sorted([*root.glob('algos/*.py'), *root.glob('utils/*.py'),
+    sources = sorted([*root.glob('algos/*.py'), *root.glob('utils/*.py'), *root.glob('platform_support/*.py'),
                       root/'main.py'])
     return dict(python=platform.python_version(), platform=platform.platform(),
                 numpy=np.__version__, torch=torch.__version__, cuda_runtime=torch.version.cuda,
                 hip_runtime=torch.version.hip, torch_backend=gpu.torch_backend(),
-                source_sha256={str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest()
+                source_sha256={p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                                for p in sources})
 
 
@@ -191,7 +191,7 @@ def _run_chunk(algo_name: str, problem_name: str, gamma: float, problem_params: 
         result = algo.train(problem,chunk,cfg)
         result.update(audit.export(result))
         result.setdefault("precision", "float64")
-        result['torch_adam_backend'] = 'compiled' if algo.variant == 'nn' or algo.family == 'sac' else 'not_used'
+        result['torch_adam_backend'] = ('eager_windows' if os.name == 'nt' else 'compiled') if algo.variant == 'nn' or algo.family == 'sac' else 'not_used'
     return result
 
 
