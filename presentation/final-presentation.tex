@@ -450,7 +450,8 @@
     \begin{column}{0.5\linewidth}
       Grade any policy:
       \[
-        g(\pi) = 1 - \frac{\opt{J^\star}}{\learned{J(\pi)}}
+        g(\pi) = \frac{\learned{J(\pi)} - \opt{J^\star}}{\learned{J(\pi)}}
+               = 1 - \frac{\opt{J^\star}}{\learned{J(\pi)}}
       \]
       \begin{itemize}
         \item $g = 0$: optimal
