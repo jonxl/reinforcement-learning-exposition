@@ -338,7 +338,8 @@ Batches larger than eight seeds show a single batch progress row.
 `compare-all`, `resume`, and `continue-comparison` run one algorithm at a time,
 in `--algos` order: an algorithm has the whole machine until every seed of every
 selected problem is saved, then the next starts. Within it, a shared queue spans
-all problems. `ppo-nn`, `td3-nn`, `sac-nn` and `ddpg-nn` train the seeds of
+all problems. Every neural algorithm (`ppo-nn`, `td3-nn`, `sac-nn`, `ddpg-nn`,
+`td-mpc2-nn`) trains the seeds of
 problems with the same shape in one large GPU batch (10 problems x 1000 seeds can
 be one batch of 10,000), grown while seeds per second still rise. Seeds are split
 into chunks of `--seed-batch-size` (default 32), and each GPU decides how many

@@ -150,9 +150,9 @@ def test_ppo_seeds_of_mixed_problems_train_as_if_alone():
         assert np.array_equal(mixed["gains"][part], alone["gains"])
 
 
-@pytest.mark.parametrize("name", ["sac-nn", "ddpg-nn"])
+@pytest.mark.parametrize("name", ["sac-nn", "ddpg-nn", "td-mpc2-nn"])
 def test_neural_seeds_of_mixed_problems_train_as_if_alone(name):
-    from algos import ddpg, sac
+    from algos import ddpg, sac, td_mpc2
     from utils.scheduling import POOLED
     assert name in POOLED
     train, cfg = {
@@ -160,13 +160,18 @@ def test_neural_seeds_of_mixed_problems_train_as_if_alone(name):
                                               episode_length=4, n_checkpoints=2, eval_horizon=64)),
         "ddpg-nn": (ddpg.train_nn, ddpg.NNConfig(hidden_sizes=(8, 8), total_steps=120, batch_size=8,
                                                  episode_length=50, n_checkpoints=2, eval_horizon=64)),
+        # Two evaluation streams per seed: rows are (seed, stream), seed-major, as MixedProblem needs.
+        "td-mpc2-nn": (td_mpc2.train_nn, td_mpc2.NNConfig(
+            hidden_size=8, latent_dim=4, encoder_dim=8, simnorm_dim=4, pretrain=False, num_critics=2, num_bins=21,
+            horizon=2, candidates=4, elites=2, prior_candidates=1, iterations=1, batch_size=2, warmup=4,
+            update_every=2, episode_length=8, total_steps=16, n_checkpoints=2, eval_horizon=64, eval_streams=2)),
     }[name]
     a, b = envs.nlqr(0.99, k=1.0), envs.nlqr(0.99, k=3.0, x0=[0.5, 1.0])
     s = seeds.draw_seeds(4, master_seed=4)
     mixed = train(envs.MixedProblem([a, b], [0, 0, 1, 1]), s, cfg)
     for p, part in ((a, slice(0, 2)), (b, slice(2, 4))):
         alone = train(p, s[part], cfg)
-        for key in ("gaps", "gains", "unstable"):
+        for key in ("gaps", "final_abs_state") if name == "td-mpc2-nn" else ("gaps", "gains", "unstable"):
             # Batched matmul over a different seed count may round 1 ulp apart (see test_ddpg_nn).
             np.testing.assert_allclose(mixed[key][part], alone[key], rtol=1e-7, atol=1e-10, err_msg=key)
 
