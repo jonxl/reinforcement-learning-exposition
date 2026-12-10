@@ -114,23 +114,17 @@
 
 \begin{frame}{Optimal Control: A Walk to Baruch}
   \centering
-  \only<1>{\includegraphics[width=0.86\linewidth]{madison-analogy.png}}%
-  \only<2>{\includegraphics[width=0.86\linewidth]{madison-paths-1.png}}%
-  \only<3>{\includegraphics[width=0.86\linewidth]{madison-paths-2.png}}%
-  \only<4->{\includegraphics[width=0.86\linewidth]{madison-paths-3.png}}\\[0.5em]
-  \begin{overlayarea}{\linewidth}{2.4cm}
-    \raggedright
-    \only<1>{Walk from \textbf{Madison Square Park} to \textbf{Baruch College}:
-      through the park, around it, down different streets.}
-    \only<2>{Many paths. Score each one by a \cost{cost}: the distance still
-      left to Baruch, or the time it took to get there.}
-    \only<3>{\cost{Bad paths} cost more. The walker is rewarded for getting
-      closer and closer to Baruch.}
-    \only<4>{The \opt{best path} is the \opt{optimal policy}: what to do at every
-      corner. Finding it is the core idea of reinforcement learning.}
-    \only<5>{The \opt{optimal} is what every RL algorithm is chasing.\\[0.3em]
-      {\small\color{odComment} Here the choices are \emph{discrete}: streets and
-      intersections. The continuous version of the same idea is the HJB equation.}}
+  \only<1>{\includegraphics[width=0.95\linewidth]{madison-analogy.png}}%
+  \only<2>{\includegraphics[width=0.95\linewidth]{madison-paths-1.png}}%
+  \only<3>{\includegraphics[width=0.95\linewidth]{madison-paths-2.png}}%
+  \only<4->{\includegraphics[width=0.95\linewidth]{madison-paths-3.png}}\\[0.6em]
+  \begin{overlayarea}{\linewidth}{1.4cm}
+    \centering\large
+    \only<1>{Madison Square Park $\to$ Baruch}
+    \only<2>{Every path has a \cost{cost}}
+    \only<3>{\cost{Bad paths} cost more}
+    \only<4>{\opt{Best path} $=$ \opt{optimal policy}\\[0.2em]
+      {\small\color{odComment} discrete here \quad continuous: HJB}}
   \end{overlayarea}
 \end{frame}
 
@@ -266,62 +260,99 @@
 
 \begin{frame}{Linear-Quadratic Regulator (LQR)}
   \centering
-  \begin{overlayarea}{\linewidth}{3.6cm}
+  \begin{overlayarea}{\linewidth}{3.8cm}
     \centering
     % Steps 1-3: the dynamics, one term at a time.
     \only<1>{\[ x_{t+1} = x_t \]}
     \only<2>{\[ x_{t+1} = \fresh{A}\, x_t \]}
     \only<3>{\[ x_{t+1} = A x_t + \fresh{B u_t} \]}
     \only<4-5>{\[ x_{t+1} = A x_t + B \act{u_t} \]}
-    % Step 4: the cost, one term at a time.
-    \only<4>{\[ \sum_{t=0}^{\infty} \fresh{x_t^\top Q\, x_t} \]}
-    \only<5>{\[ \sum_{t=0}^{\infty} \left( \cost{x_t^\top Q\, x_t}
-      + \fresh{u_t^\top R\, u_t} \right) \]}
+    % Step 4: the cost c, one term at a time.
+    \only<4>{\[ \cost{c(x_t, \act{u_t})} = \fresh{x_t^\top Q\, x_t} \]}
+    \only<5>{\[ \cost{c(x_t, \act{u_t})} = x_t^\top Q\, x_t + \fresh{u_t^\top R\, u_t} \]}
     \only<6>{
-      \[ \fresh{\opt{J^\star} = \min_{u_0, u_1, \dots}} \sum_{t=0}^{\infty}
-        \left( \cost{x_t^\top Q\, x_t} + \cost{\act{u_t}^\top R\, \act{u_t}} \right) \]
+      \[ \cost{c(x_t, \act{u_t})} = x_t^\top Q\, x_t + \act{u_t}^\top R\, \act{u_t} \]
+      \[ \fresh{\opt{J^\star} = \min_{u_0, u_1, \dots}} \sum_{t=0}^{\infty} \fresh{\gamma^t}
+        \underbrace{\cost{c(x_t, \act{u_t})}}_{\text{\cost{cost we pay at step $t$}}} \]
       \[ \fresh{\text{subject to}}\quad x_{t+1} = A x_t + B \act{u_t} \]
     }
   \end{overlayarea}
-  \begin{overlayarea}{\linewidth}{2.2cm}
+  \begin{overlayarea}{\linewidth}{2.0cm}
     \raggedright
     \only<1>{Nothing is happening: the next state is exactly the previous state.}
-    \only<2>{$A$: the state changes on its own. The natural evolution of the
-      system, with no outside influence.}
-    \only<3>{$\act{u_t}$: the control we apply. $B$: how much the state changes
-      because of it. This term is the effect of our control.}
-    \only<4>{$x_t^\top Q\, x_t$: penalizes being far from the target state.}
-    \only<5>{$\act{u_t}^\top R\, \act{u_t}$: penalizes using a lot of control effort.}
-    \only<6>{$\opt{J^\star}$: the lowest total cost we can achieve over all control
-      sequences, given the dynamics.}
+    \only<2>{$A$: the system changes on its own, with no outside influence.}
+    \only<3>{$\act{u_t}$: the control we apply. $B$: how much that control moves
+      the state.}
+    \only<4>{We call this $\cost{c}$, the \cost{cost}. At every step we \cost{pay}
+      $x_t^\top Q\, x_t$ for being far from the target.}
+    \only<5>{We also \cost{pay} $\act{u_t}^\top R\, \act{u_t}$ for using control effort.
+      Both go into $\cost{c}$.}
+    \only<6>{\begin{itemize}
+        \item $\opt{J^\star}$: the least total cost we can pay, over all control sequences
+        \item $\gamma^t$: costs further in the future count a little less ($\gamma = 0.99$)
+      \end{itemize}}
   \end{overlayarea}
 \end{frame}
 
-\begin{frame}{LQR: The Known Answer}
-  The classic problem with a known answer: linear dynamics, quadratic cost.
-  With a discount $\gamma$ (as in our experiments), the cost of a policy is
+\begin{frame}{Solving LQR: The Riccati Equation}
+  \begin{columns}[c]
+    \begin{column}{0.3\linewidth}
+      \centering
+      \includegraphics[height=4.6cm]{riccati.jpg}\\[0.2em]
+      {\scriptsize Jacopo Riccati\\(1676--1754)}\\
+      {\tiny\color{odComment} Portrait: Rijksmuseum, CC0}
+    \end{column}
+    \begin{column}{0.68\linewidth}
+      We put the \cost{cost} through Riccati.
+      \begin{itemize}
+        \item Guess $\val{V(x)} = x^\top \opt{P} x$: the Bellman equation closes exactly
+      \end{itemize}
+      \small
+      \begin{align*}
+        \opt{P} &= Q + \gamma A^\top \opt{P} A \\
+          &\quad - \gamma^2 A^\top \opt{P} B \,(R + \gamma B^\top \opt{P} B)^{-1} B^\top \opt{P} A \\
+        \act{u^\star} &= -\opt{K^\star} x, \quad
+          \opt{K^\star} = \gamma (R + \gamma B^\top \opt{P} B)^{-1} B^\top \opt{P} A \\
+        \opt{J^\star} &= x_0^\top \opt{P} x_0
+      \end{align*}
+      \normalsize
+      \begin{itemize}
+        \item The optimal policy and its cost, to machine precision
+        \item But only for \emph{linear} dynamics
+      \end{itemize}
+    \end{column}
+  \end{columns}
+  \bridge{nonlinear problems with known answers?}
+\end{frame}
+
+\begin{frame}{\textcolor{odRed}{Boo! Converse Optimality!}\hfill
+  \begin{tikzpicture}[baseline=0.1cm, scale=0.45]
+    \fill[odFg] (0,0) -- (0,0.9) arc (180:0:0.6) -- (1.2,0) -- (1.0,0.2)
+      -- (0.8,0) -- (0.6,0.2) -- (0.4,0) -- (0.2,0.2) -- cycle;
+    \fill[odBg] (0.38,1.05) circle (0.11) (0.82,1.05) circle (0.11);
+    \fill[odBg] (0.6,0.6) ellipse (0.12 and 0.17);
+  \end{tikzpicture}}
+  \framesubtitle{Ibrahim et al.\ (2026)}
+  \footnotesize
   \[
-    \learned{J(\pi)} = \sum_{t=0}^{\infty} \gamma^t \left( x_t^\top Q x_t
-      + \act{u_t}^\top R\, \act{u_t} \right)
+    P = \operatorname{diag}(\kn{p_1}, \kn{p_2}), \qquad Q = \kn{\beta} P, \qquad
+    \opt{V^\star(x)} = x^\top P x
   \]
-  \begin{itemize}
-    \item Guess $\val{V(x)} = x^\top \opt{P} x$, and the Bellman equation closes exactly
-          (the Riccati equation):
-  \end{itemize}
-  \[
-    \opt{P} = Q + \gamma A^\top \opt{P} A
-      - \gamma^2 A^\top \opt{P} B \,(R + \gamma B^\top \opt{P} B)^{-1} B^\top \opt{P} A
-  \]
-  \[
-    \act{u^\star} = -\opt{K^\star} x, \qquad
-    \opt{K^\star} = \gamma (R + \gamma B^\top \opt{P} B)^{-1} B^\top \opt{P} A, \qquad
-    \opt{J^\star} = x_0^\top \opt{P} x_0
-  \]
-  \begin{itemize}
-    \item The optimal policy and its cost, to machine precision
-    \item But only for \emph{linear} dynamics
-  \end{itemize}
-  \bridge{how do we get nonlinear problems with known answers?}
+  \begin{gather*}
+    g(x) = \kn{p} \cos(\kn{k}\, x_1), \qquad
+    \theta(x) = \kn{\theta_0} + \kn{\alpha} \tanh(\kn{\kappa}\, x_1 x_2), \\
+    D(x) = \kn{r} + \gamma \kn{p_2}\, g(x)^2, \qquad
+    M(x) = \operatorname{diag}\!\Bigl(\gamma \kn{p_1},\ \tfrac{\gamma \kn{p_2} \kn{r}}{D(x)}\Bigr), \\
+    f(x) = M(x)^{-1/2}\, \mathcal R\bigl(\theta(x)\bigr) \sqrt{1 - \kn{\beta}}\; P^{1/2} x, \\
+    x_{t+1} = f(x_t) + \begin{pmatrix} 0 \\ g(x_t) \end{pmatrix} \act{u_t}, \qquad
+    \cost{\ell(x, \act{u})} = \kn{\beta}\, x^\top P x + \kn{r}\, \act{u}^2, \\
+    f(x)^\top M(x) f(x) = (1 - \kn{\beta})\, V(x), \\
+    \cost{\ell(x, \act{u})} + \gamma\, V(x_{t+1}) - V(x)
+      = D(x) \bigl(\act{u} - \act{u^\star(x)}\bigr)^2 \ge 0, \\
+    \act{u^\star(x)} = -\frac{\gamma \kn{p_2}\, g(x) f_2(x)}{D(x)}
+    \quad\Rightarrow\quad \opt{V^\star(x)} = x^\top P x, \qquad
+    \opt{J^\star(x_0)} = \kn{p_1} + \kn{p_2}
+  \end{gather*}
 \end{frame}
 
 \begin{frame}{Reverse Engineering}
@@ -357,66 +388,6 @@
   \bridge{the same move, for control problems}
 \end{frame}
 
-\begin{frame}{Converse Optimality}
-  \begin{center}
-    \renewcommand{\arraystretch}{1.3}
-    \begin{tabular}{l|l}
-      \textbf{Reverse engineering} & \textbf{Converse optimality} \\ \hline
-      the bits that must run     & the answer $\val{V}$, chosen first \\
-      the source code we recover & the dynamics $f(x)$, built after \\
-    \end{tabular}
-  \end{center}
-  For $\dot x = f(x) + g(x)\act{u}$: choose $\val{V(x)} = x^\top \opt{P} x$, then build
-  \[
-    f(x) = A x + \tfrac12\, g(x) R^{-1} g(x)^\top \opt{P} x,
-    \qquad \act{u^\star(x)} = -R^{-1} g(x)^\top \opt{P} x
-  \]
-  \begin{itemize}
-    \item \textbf{Ibrahim et al.\ (2026)}: discrete time with noise; change the dynamics,
-          keep the exact answer
-    \item Our suite: $g(x)$ bent with $\cos(k x_1)$, ten random problems, each with an
-          exact $\opt{J^\star}$
-  \end{itemize}
-  \bridge{the full derivation (brace yourself)}
-\end{frame}
-
-\begin{frame}{\textcolor{odRed}{Boo! Converse Optimality!}\hfill
-  \begin{tikzpicture}[baseline=0.1cm, scale=0.45]
-    \fill[odFg] (0,0) -- (0,0.9) arc (180:0:0.6) -- (1.2,0) -- (1.0,0.2)
-      -- (0.8,0) -- (0.6,0.2) -- (0.4,0) -- (0.2,0.2) -- cycle;
-    \fill[odBg] (0.38,1.05) circle (0.11) (0.82,1.05) circle (0.11);
-    \fill[odBg] (0.6,0.6) ellipse (0.12 and 0.17);
-  \end{tikzpicture}}
-  \footnotesize
-  \textbf{1. Choose the answer first.}
-  \[
-    P = \operatorname{diag}(\kn{p_1}, \kn{p_2}), \qquad Q = \kn{\beta} P, \qquad
-    \opt{V^\star(x)} = x^\top P x
-  \]
-  \textbf{2. Build the problem around it.}
-  \begin{gather*}
-    g(x) = \kn{p} \cos(\kn{k}\, x_1), \qquad
-    \theta(x) = \kn{\theta_0} + \kn{\alpha} \tanh(\kn{\kappa}\, x_1 x_2), \\
-    D(x) = \kn{r} + \gamma \kn{p_2}\, g(x)^2, \qquad
-    M(x) = \operatorname{diag}\!\Bigl(\gamma \kn{p_1},\ \tfrac{\gamma \kn{p_2} \kn{r}}{D(x)}\Bigr), \\
-    f(x) = M(x)^{-1/2}\, \mathcal R\bigl(\theta(x)\bigr) \sqrt{1 - \kn{\beta}}\; P^{1/2} x, \\
-    x_{t+1} = f(x_t) + \begin{pmatrix} 0 \\ g(x_t) \end{pmatrix} \act{u_t}, \qquad
-    \cost{\ell(x, \act{u})} = \kn{\beta}\, x^\top P x + \kn{r}\, \act{u}^2
-  \end{gather*}
-  \textbf{3. Check it is exact.} Rotation keeps length, so
-  $f^\top M f = (1 - \kn{\beta})\, V$. Complete the square:
-  \[
-    \cost{\ell(x, \act{u})} + \gamma\, V(x_{t+1}) - V(x)
-      = D(x) \bigl(\act{u} - \act{u^\star(x)}\bigr)^2 \ge 0, \qquad
-    \act{u^\star(x)} = -\frac{\gamma \kn{p_2}\, g(x) f_2(x)}{D(x)}
-  \]
-  \[
-    \Rightarrow\quad \opt{V^\star(x)} = x^\top P x \ \text{exactly}, \qquad
-    \opt{J^\star(x_0)} = \kn{p_1} + \kn{p_2}
-  \]
-  \uncover<2>{\centering\small Every \knob{yellow} symbol is a knob we can turn:
-  \knob{nine numbers}, and the answer stays exact.\par}
-\end{frame}
 
 \begin{frame}{Reverse-Engineered Coefficients}
   \centering
@@ -425,7 +396,7 @@
     % The nine knobs, scattered.
     \node[k, rotate=10]  at (0.9,4.0) {$p_1 \sim \mathcal U[1.5, 3]$};
     \node[k, rotate=-7]  at (3.2,3.8) {$p_2 \sim \mathcal U[1, 2]$};
-    \node[k, rotate=5]   at (5.5,4.0) {$\beta \sim \mathcal U[.65, .8]^{\ast}$};
+    \node[k, rotate=5]   at (5.5,4.0) {$\beta \sim \mathcal U[.65, .8]$};
     \node[k, rotate=-8]  at (0.9,2.6) {$r \sim \mathcal U[.8, 1.4]$};
     \node[k, rotate=9]   at (3.2,2.7) {$p \sim \mathcal U[.35, .65]$};
     \node[k, rotate=-6]  at (5.5,2.5) {$k \sim \mathcal U[.7, 1.5]$};
@@ -442,44 +413,33 @@
         \draw[odFg, thick, rounded corners=2pt] (0,0) rectangle (0.6,0.6);
         \foreach \q in {(0.15,0.15),(0.45,0.15),(0.15,0.45),(0.45,0.45)} {\fill[odFg] \q circle (0.05);}
       \end{scope}
-      \draw[->, very thick, odBlue] (7.75,2.5) -- (8.3,2.5)
-        node[midway, above, font=\tiny, odComment] {roll};
+      \draw[->, very thick, odBlue] (7.75,2.5) -- (8.3,2.5);
     }
     % What comes out.
     \uncover<3->{
       \node[draw=odComment, rounded corners, align=center, font=\scriptsize, inner sep=4pt]
-        at (9.3,2.5) {a new $f(x)$, $g(x)$:\\ a \textbf{new}\\ \textbf{environment}\\[3pt]
-        $\opt{J^\star} = p_1 + p_2$\\ \opt{still exact}};
+        at (9.3,2.5) {\textbf{new}\\ \textbf{environment}\\[3pt]
+        $\opt{J^\star} = p_1 + p_2$};
     }
-  \end{tikzpicture}\\[0.2em]
-  {\scriptsize\color{odComment} Like the reverse engineers: keep what must run
-  ($\opt{V^\star}$), rebuild everything else. $^{\ast}\beta$ is nudged up so the
-  system always settles.}
-  \bridge{every roll is a new problem}
+  \end{tikzpicture}
 \end{frame}
 
 \begin{frame}{Our Nonlinear Problem Generator}
   \centering
-  Ten rolls of the dice: ten environments, each with its exact answer.\\[0.6em]
   \begin{tikzpicture}[x=1cm, y=1cm]
-    \foreach \i/\J [count=\n from 0] in
-        {00/3.725, 01/4.718, 02/3.372, 03/4.657, 04/4.118,
-         05/4.063, 06/3.154, 07/3.669, 08/4.115, 09/3.775} {
-      \pgfmathtruncatemacro{\col}{mod(\n, 5)}
-      \pgfmathtruncatemacro{\row}{\n / 5}
-      \pgfmathtruncatemacro{\stp}{\row + 1}
-      \uncover<\stp->{
-        \node[inner sep=0] (p\n) at (\col * 2.15, -\row * 2.15)
-          {\includegraphics[width=2.05cm, trim=0 2 359 330, clip]%
+    % Four problems per click, in a 2x2 grid.
+    \foreach \i/\J/\x/\y/\s in
+        {00/3.725/0/0/1, 01/4.718/4.8/0/1, 02/3.372/0/-3.5/1, 03/4.657/4.8/-3.5/1,
+         04/4.118/0/0/2, 05/4.063/4.8/0/2, 06/3.154/0/-3.5/2, 07/3.669/4.8/-3.5/2,
+         08/4.115/0/0/3, 09/3.775/4.8/0/3} {
+      \only<\s>{
+        \node[inner sep=0] (p\i) at (\x, \y)
+          {\includegraphics[width=4.6cm, trim=0 2 359 330, clip]%
             {../notes/nonlinear-problems/figures/nlqr_\i.pdf}};
-        \node[below, font=\tiny, odComment] at (p\n.south)
-          {nlqr\_\i: $\opt{J^\star} = \J$};
+        \node[below, font=\scriptsize] at (p\i.south) {$\opt{J^\star} = \J$};
       }
     }
-  \end{tikzpicture}\\[0.3em]
-  {\scriptsize\color{odComment} Contours of the known value $\opt{V^\star(x)} = x^\top P x$
-  and the exact optimal path from $x_0 = (1, -1)$. Different dynamics, different paths.}
-  \bridge{now every policy can be graded exactly}
+  \end{tikzpicture}
 \end{frame}
 
 % ===========================================================================
@@ -488,16 +448,14 @@
 \begin{frame}{The Gap and the Learning Curve}
   \begin{columns}[c]
     \begin{column}{0.5\linewidth}
-      Score any policy $\pi$ against the exact optimum:
+      Grade any policy:
       \[
-        g(\pi) = \frac{\learned{J(\pi)} - \opt{J^\star}}{\learned{J(\pi)}}
-               = 1 - \frac{\opt{J^\star}}{\learned{J(\pi)}}
+        g(\pi) = 1 - \frac{\opt{J^\star}}{\learned{J(\pi)}}
       \]
       \begin{itemize}
-        \item A percent change: the share of the cost paid above the optimum
-        \item $g = 0$: optimal; $g = 0.5$: twice the optimal cost
-        \item Measure $g$ at checkpoints during training: a \emph{learning curve}
-        \item $\opt{J^\star}$ only grades: the agent never sees it
+        \item $g = 0$: optimal
+        \item $g = 0.5$: twice the optimal cost
+        \item The agent never sees $\opt{J^\star}$
       \end{itemize}
     \end{column}
     \begin{column}{0.48\linewidth}
@@ -553,11 +511,9 @@
     \uncover<4->{\node[ours, label={[olbl]right:PPO}]         at (-1.4,-0.6) {};}
     \uncover<5->{\node[ours, label={[olbl]right:TD3}]         at (2.0,-0.45) {};}
     \uncover<6->{\node[model, label={[olbl]right:TD-MPC2}]    at (0.8,0.5) {};
-      \node[font=\tiny, odComment] at (1.6,0.2) {(learns a model)};}
+      \node[font=\tiny, odComment] at (1.5,0.2) {model};}
   \end{tikzpicture}\\[0.4em]
-  {\scriptsize\color{odComment} \learned{Ours} in colour, others in grey for reference.
-  Each of ours comes as \textbf{-LG} (linear-Gaussian: can reach $\opt{K^\star}$, so
-  $g = 0$ is possible) and \textbf{-NN} (neural networks, for nonlinear $\act{u^\star(x)}$).}
+  {\small \learned{ours} \quad {\color{odComment} reference}}
   \bridge{how many seeds is enough?}
 \end{frame}
 
@@ -596,17 +552,37 @@
 \end{frame}
 
 % ===========================================================================
-\section{Conclusion}
+\section{Works Cited}
 
-\begin{frame}{Conclusion}
-  \begin{itemize}
-    \item Exact references turn learning curves into absolute scores
-    \item LQR: PPO-LG, PPO-NN and TD-MPC2-LG reach mean gaps of
-          $3$--$4 \times 10^{-3}$; TD3-LG $0.24$; Monte Carlo $0.74$
-    \item Nonlinear: PPO-NN $1$--$6 \times 10^{-3}$ on all ten problems;
-          Monte Carlo $0.07$--$0.13$
-  \end{itemize}
-  \placeholder{Answer to the question; limitations; next steps.}
+\begin{frame}{Works Cited}
+  \scriptsize
+  \setlength{\parskip}{0.35em}
+  \raggedright
+  \hangindent=1.5em
+  Agyei, K., Sarhadi, P., and Polani, D. (2025). Deep reinforcement learning in applied
+  control: Challenges, analysis, and insights. arXiv:2507.08196.\par
+  \hangindent=1.5em
+  Brockman, G., Cheung, V., Pettersson, L., Schneider, J., Schulman, J., Tang, J., and
+  Zaremba, W. (2016). OpenAI Gym. arXiv:1606.01540.\par
+  \hangindent=1.5em
+  Fujimoto, S., van Hoof, H., and Meger, D. (2018). Addressing function approximation
+  error in actor-critic methods. \emph{ICML 2018}. arXiv:1802.09477.\par
+  \hangindent=1.5em
+  Hansen, N., Su, H., and Wang, X. (2024). TD-MPC2: Scalable, robust world models for
+  continuous control. \emph{ICLR 2024}. arXiv:2310.16828.\par
+  \hangindent=1.5em
+  Henderson, P., Islam, R., Bachman, P., Pineau, J., Precup, D., and Meger, D. (2018).
+  Deep reinforcement learning that matters. \emph{AAAI 2018}.\par
+  \hangindent=1.5em
+  Ibrahim, S., Ouerdane, G., Salloum, H., Ouerdane, H., Streif, S., and Osinenko, P.
+  (2026). Benchmarking reinforcement learning via stochastic converse optimality:
+  Generating systems with known optimal policies. arXiv:2603.17631.\par
+  \hangindent=1.5em
+  Schulman, J., Wolski, F., Dhariwal, P., Radford, A., and Klimov, O. (2017). Proximal
+  policy optimization algorithms. arXiv:1707.06347.\par
+  \vspace{0.6em}
+  {\color{odComment} Images: portrait of Jacopo Riccati, Rijksmuseum RP-P-1909-4597
+  (CC0, via Wikimedia Commons). Street map of Madison Square Park: Google Maps.}
 \end{frame}
 
 \end{document}

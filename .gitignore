@@ -14,6 +14,15 @@
 *.bcf
 *.run.xml
 
+# Office lock files (LibreOffice .~lock.*#, Microsoft Office ~$*): never commit.
+.~lock.*#
+~$*
+
+# Presentation render artifacts. The deliverables are output/<deck>/<deck>.pdf and
+# .pptx; slide images for the PowerPoint are built in output/<deck>/.build/ (above).
+# build-latex.sh also drops a PDF copy beside the source: ignore it.
+presentation/*.pdf
+
 # Python / uv
 .venv/
 .venv-lq/
