@@ -326,3 +326,62 @@ def test_save_failure_aborts_without_claiming_completed_seeds(tmp_path, monkeypa
         run_comparison_jobs([job], cpu_workers=1)
     assert not (job['out_dir']/'meta.json').exists()
     assert not list(job['out_dir'].glob('batches/*/meta.json'))
+
+
+def _sizing_queue(monkeypatch, filled):
+    """A queue whose probe reports the GPU full at ``filled`` seeds; records the probe's ceiling."""
+    batches = SharedBatchQueue(1, 1, resources=object())
+    seen = {}
+    monkeypatch.setattr(batches, 'select_devices', lambda *args, **kwargs: ['cuda:0'])
+    monkeypatch.setattr(batches, '_restore_cost', lambda key: None)
+    def probe(device, task, key, first, most, need_for, hint=None):
+        seen.update(first=first, most=most)
+        return min(filled, most)
+    monkeypatch.setattr(batches, '_choose_size', probe)
+    return batches, seen
+
+
+def test_seed_count_fills_the_gpu_between_minimum_and_maximum(monkeypatch):
+    job = dict(algo_name='ppo-nn', problem_name='nlqr', gamma=.99, problem_params={},
+               overrides={}, device='gpu', seed_batch_size='auto')
+    batches, seen = _sizing_queue(monkeypatch, 25_000)
+    assert batches.seeds_to_fill(job, 10, 1000) == 2500  # the GPU's 25,000 shared by ten problems
+    assert seen == dict(first=rollouts.AUTO_CHUNK, most=sys.maxsize)  # no ceiling: the GPU decides
+    assert batches.seeds_to_fill(job, 10, 1000, 2000) == 2000 and seen['most'] == 20_000
+    batches, _ = _sizing_queue(monkeypatch, 5_000)
+    assert batches.seeds_to_fill(job, 10, 1000) == 1000  # the minimum holds when the GPU fills earlier
+    probed = []
+    monkeypatch.setattr(batches, '_choose_size', lambda *args, **kwargs: probed.append(1))
+    assert batches.seeds_to_fill(dict(job, algo_name='monte_carlo'), 10, 1000) == 1000
+    assert batches.seeds_to_fill(dict(job, seed_batch_size=32), 10, 1000) == 1000 and not probed
+
+
+def test_pool_waits_for_every_problem_before_its_first_batch(monkeypatch):
+    from threading import Thread
+    from types import SimpleNamespace
+    batches = SharedBatchQueue(1, 1)
+    batches.expected['ppo-nn'] = 3
+    pool = SimpleNamespace(members=['nlqr_05'])
+    late = Thread(target=lambda: (time.sleep(.3), pool.members.extend(['nlqr_00', 'nlqr_01'])))
+    late.start()
+    batches._await_members('ppo-nn', pool)
+    late.join()
+    assert len(pool.members) == 3
+    monkeypatch.setattr(scheduling, 'JOIN_WAIT', .2)
+    batches.expected['ppo-nn'] = 4  # one problem never joins (already finished): stop waiting
+    start = time.monotonic()
+    batches._await_members('ppo-nn', pool)
+    assert .2 <= time.monotonic()-start < 2
+
+
+def test_sized_pool_takes_every_seed_of_every_problem(monkeypatch):
+    from types import SimpleNamespace
+    batches = SharedBatchQueue(1, 1)
+    batches.costs['measured'] = resources.SeedCost(1, 1, 1)
+    members = [SimpleNamespace(label=f'nlqr_0{i}: ppo-nn', items=[(0, np.arange(32)), (1, np.arange(19))],
+                               context=lambda device, i=i: (None, 'measured' if i == 3 else f'key{i}'))
+               for i in range(10)]
+    pool = SimpleNamespace(size=None, growing=True, measured=None)
+    batches._size_one_batch('cuda:0', pool, members)
+    # A remembered size from an earlier run must not cap it: only memory may split the batch.
+    assert (pool.size, pool.growing, pool.measured) == (510, False, 'measured')

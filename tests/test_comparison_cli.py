@@ -159,6 +159,35 @@ def test_compare_all_runs_one_algorithm_at_a_time(tmp_path, monkeypatch):
     assert len(names) == len(set(names)) and {'sac-nn', 'ddpg-nn', 'sac-lg', 'ddpg-lg'} <= set(names)
 
 
+def test_each_algorithm_fills_the_gpu_with_equal_seeds_per_problem(tmp_path, monkeypatch):
+    calls, sized = [], []
+    monkeypatch.setattr(scheduling, 'run_comparison_jobs', lambda jobs, *args: calls.append(jobs))
+    monkeypatch.setattr(benchmarks, 'comparison_report', lambda *args, **kwargs: None)
+    def fill(jobs, low, high=None, *args):
+        sized.append((jobs[0]['algo_name'], low, high))
+        return min(2*low, high) if jobs[0]['algo_name'] == 'ppo-nn' else low
+    monkeypatch.setattr(scheduling, 'seeds_to_fill', fill)
+    root = tmp_path/'run'
+    continuation.comparison(root, groups=['nlqr'], algorithms=['ppo-nn', 'sac-nn'], seeds=1000, max_seeds=5000)
+    assert sized == [('ppo-nn', 1000, 5000), ('sac-nn', 1000, 5000)]
+    assert [{j['n_seeds'] for j in jobs} for jobs in calls] == [{2000}, {1000}]
+    assert all(len(jobs) == 10 for jobs in calls)
+    manifest = json.loads((root/'nlqr/problems.json').read_text())
+    assert manifest['seeds'] == 1000 and manifest['seeds_by_algorithm'] == {'ppo-nn': 2000, 'sac-nn': 1000}
+    assert json.loads((root/'comparison.json').read_text())['max_seeds'] == 5000
+    totals = {row['algorithm']: row['total_seeds'] for row in continuation.inspect(root)}
+    assert totals == {'ppo-nn': 2000, 'sac-nn': 1000}
+    calls.clear()
+    continuation.comparison(root, resume=True)
+    assert len(sized) == 2  # recorded counts are reused, never re-probed mid-experiment
+    assert [{j['n_seeds'] for j in jobs} for jobs in calls] == [{2000}, {1000}]
+    with pytest.raises(ValueError, match='max-seeds'):
+        continuation.comparison(root, resume=True, max_seeds=9000)
+    with pytest.raises(ValueError, match='at least seeds'):
+        continuation.comparison(tmp_path/'bad', seeds=1000, max_seeds=500)
+    assert not (tmp_path/'bad').exists()  # a rejected start leaves no directory to block the retry
+
+
 def test_saved_ppo_settings_apply_to_unstarted_problems(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(scheduling, 'run_comparison_jobs', lambda jobs, *args: calls.append(jobs))

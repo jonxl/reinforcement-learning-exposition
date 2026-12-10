@@ -745,6 +745,12 @@ def run_suite(out, count=10, seeds=2, steps=4096, workers=1, generator_seed=0,
     return root
 
 
+
+def seed_text(manifest):
+    """Seeds per problem as trained: one count, or the range when algorithms filled the GPU differently."""
+    counts = sorted(manifest.get('seeds_by_algorithm', {}).values()) or [manifest['seeds']]
+    return str(counts[0]) if counts[0] == counts[-1] else f'{counts[0]}-{counts[-1]}'
+
 def plot_suite(root, yscale="auto"):
     """Plot the LQR reference separately from the generated nonlinear problems."""
     root = Path(root)
@@ -794,7 +800,7 @@ def plot_suite(root, yscale="auto"):
             ax.set_visible(False)
         handles, labels = axes.flat[0].get_legend_handles_labels()
         fig.legend(handles, labels, loc='lower center', ncol=3, fontsize=10)
-        subtitle = (f"{manifest['seeds']} training seeds per problem; gamma = {manifest['gamma']}; no process noise"
+        subtitle = (f"{seed_text(manifest)} training seeds per problem; gamma = {manifest['gamma']}; no process noise"
                     + ('; x(0) = (1, -1)' if nonlinear_group else ''))
         fig.suptitle(title + '\n' + subtitle + '\nIndependent y limits fitted to each panel; compare numerical ticks', fontsize=12)
         fig.tight_layout(rect=(0, .05, 1, .93))
@@ -844,7 +850,7 @@ def plot_suite_rewards(root):
         for ax in list(axes.flat)[len(cases):]:
             ax.set_visible(False)
         fig.suptitle('Observed training stage reward — higher (less negative) is better\n'
-                     f"{manifest['seeds']} seeds; mean since previous checkpoint; includes exploration; 128-step resets\nIndependent y limits; scale shown on each axis", fontsize=12)
+                     f"{seed_text(manifest)} seeds; mean since previous checkpoint; includes exploration; 128-step resets\nIndependent y limits; scale shown on each axis", fontsize=12)
         fig.tight_layout(rect=(0, 0, 1, .92))
         if any_rewards:
             dest = root / f'training_rewards_{name}.png'
@@ -902,7 +908,7 @@ def plot_aggressive_learning_curves(root):
         handles, labels = axes.flat[0].get_legend_handles_labels()
         fig.legend(handles, labels, loc='lower center', ncol=3)
         fig.suptitle('Harder nonlinear environments — learning curves against exact optimal cost\n'
-                     f"Lines: means of {manifest['seeds']} seeds; shading: middle 50% of seeds (not confidence intervals)\n"
+                     f"Lines: means of {seed_text(manifest)} seeds; shading: middle 50% of seeds (not confidence intervals)\n"
                      'Independent fitted linear axes; no-control origin is unstable; lower is better', fontsize=12)
         fig.tight_layout(rect=(0, .045, 1, .91))
         fig.savefig(destination, dpi=180)
@@ -938,7 +944,7 @@ def plot_aggressive_learning_curves(root):
             ax.text(.5, .5, 'All three mean curves coincide at 100%',
                     transform=ax.transAxes, ha='center')
         fig.suptitle(f"Hard NLQR H{i:02d} — optimality gap during training\n"
-                     f"J* = {case['J_star']:.3f}; {manifest['seeds']} seeds per algorithm", fontsize=12)
+                     f"J* = {case['J_star']:.3f}; {seed_text(manifest)} seeds per algorithm", fontsize=12)
         fig.subplots_adjust(top=.84, bottom=.28)
         fig.savefig(root/f'hard_H{i:02d}_historical_gap.png', dpi=180, bbox_inches='tight')
         plt.close(fig)

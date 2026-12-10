@@ -40,8 +40,8 @@ def inspect(root):
                         if arrays['steps'][-1] == info['steps_per_seed']:
                             saved.update(arrays['seeds'].tolist())
                 rows.append(dict(group=group,problem_id=case['id'],algorithm=name,
-                    complete=complete,saved_seeds=len(saved),total_seeds=info['seeds'],
-                    remaining_seeds=info['seeds']-len(saved)))
+                    complete=complete,saved_seeds=len(saved),total_seeds=seeds_for(info, name),
+                    remaining_seeds=seeds_for(info, name)-len(saved)))
     return rows
 
 
@@ -55,6 +55,11 @@ def show_saved_progress(root, workers_per_gpu=2, cpu_workers=4):
     display.console.print(display.render())
 
 
+def seeds_for(info, name):
+    """Seeds per problem for one algorithm: the GPU-filling count chosen for it, else the minimum."""
+    return info.get('seeds_by_algorithm', {}).get(name, info['seeds'])
+
+
 def suite_jobs(root, device, seed_batch_size=8, algorithms=None):
     info = json.loads((root/'problems.json').read_text())
     names = info['algorithms'] if algorithms is None else list(algorithms)
@@ -64,7 +69,7 @@ def suite_jobs(root, device, seed_batch_size=8, algorithms=None):
     for case in info['cases']:
         for name in names:
             config = get_algorithm(name).configuration('matched',info['steps_per_seed'],info['checkpoints'])
-            jobs.append(dict(algo_name=name, problem_name=case['problem'], n_seeds=info['seeds'],
+            jobs.append(dict(algo_name=name, problem_name=case['problem'], n_seeds=seeds_for(info, name),
                 master_seed=info['master_seed'], gamma=info.get('gamma',.99),
                 workers=4, overrides=config, out_dir=root/case['id']/name,
                 problem_params=case['problem_params'], device=device, seed_batch_size=seed_batch_size,
@@ -158,8 +163,10 @@ def saved_ppo_config(root):
 
 
 def run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_workers,
-                            algorithms=None, groups=None, saved_config=False):
-    """Queue every selected problem together, preserving saved suite manifests."""
+                            algorithms=None, groups=None, saved_config=False, grow=False, max_seeds=None):
+    """Run the selected problems one algorithm at a time, preserving saved suite manifests.
+    grow: before an algorithm starts, raise its seeds per problem from the manifest's minimum to as
+    many as fill the GPU (at most max_seeds), the same for every problem, and record the count."""
     selected_groups = tuple(groups) if groups is not None else ('lqr', 'nlqr')
     suites = [root/group for group in selected_groups]
     queues = [suite_jobs(path,device,seed_batch_size,algorithms) for path in suites]
@@ -183,8 +190,23 @@ def run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_
     # can grow to all of its seeds without sharing the GPU or host RAM; then the next one starts.
     for index, name in enumerate(order, 1):
         print(f'Algorithm {index}/{len(order)}: {name}',flush=True)
-        scheduling.run_comparison_jobs([job for job in jobs if job['algo_name'] == name],
-                                       workers_per_gpu,cpu_workers)
+        selected = [job for job in jobs if job['algo_name'] == name]
+        if grow:
+            manifests = [path/'problems.json' for path in suites]
+            infos = [json.loads(path.read_text()) for path in manifests]
+            chosen = next((info['seeds_by_algorithm'][name] for info in infos
+                           if name in info.get('seeds_by_algorithm', {})), None)
+            if chosen is None:  # Chosen once and recorded: resume keeps the same seeds.
+                chosen = scheduling.seeds_to_fill(selected, min(job['n_seeds'] for job in selected),
+                                                  max_seeds, workers_per_gpu, cpu_workers)
+                for path, info in zip(manifests, infos):
+                    if name in info['algorithms']:
+                        info.setdefault('seeds_by_algorithm', {})[name] = chosen
+                        rollouts.atomic_write(path, lambda stream, info=info: stream.write(
+                            json.dumps(info, indent=2).encode()))
+            for job in selected:
+                job['n_seeds'], job['one_batch'] = chosen, True
+        scheduling.run_comparison_jobs(selected,workers_per_gpu,cpu_workers)
     if algorithms is None and groups is None:
         benchmarks.comparison_report(suites,root/'report')
     else:
@@ -194,18 +216,21 @@ def run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_
 
 def comparison(root, *, resume=False, device='auto', seed_batch_size='auto',
                workers_per_gpu=10, cpu_workers=4, algorithms=None, groups=None, saved_config=False,
-               seeds=None, steps=None):
+               seeds=None, steps=None, max_seeds=None):
     """Start or resume selected algorithms/problem groups in a comparison.
-    seeds/steps: total seeds per problem and algorithm, steps per seed (default 256, 1M);
-    resume reuses the values saved by compare-all."""
+    seeds/steps: minimum seeds per problem and algorithm, steps per seed (default 256, 1M);
+    max_seeds: ceiling when the GPU could fill more (None: none). Each algorithm trains as many
+    seeds per problem as fill the GPU within those bounds; resume reuses the saved values."""
     _check_batch_size(seed_batch_size)
     if min(workers_per_gpu, cpu_workers) < 1:
         raise ValueError('Worker limits must be positive')
-    if min(seeds or 1, steps or 1) < 1:
-        raise ValueError('seeds and steps must be positive')
+    if min(seeds or 1, steps or 1, max_seeds or 1) < 1:
+        raise ValueError('seeds, steps and max_seeds must be positive')
     if steps is not None and steps % 2000:
         # The matched profile trains whole PPO rollouts (benchmarks.run_suite checks the same).
         raise ValueError('steps must be a positive multiple of 2000')
+    if not resume and max_seeds is not None and max_seeds < (seeds or 256):
+        raise ValueError('max_seeds must be at least seeds')  # before creating the directory
     if saved_config and (not resume or list(algorithms or []) != ['ppo-nn']):
         raise ValueError('--saved-config requires resume --algos ppo-nn')
     root = Path(root).resolve()
@@ -233,11 +258,17 @@ def comparison(root, *, resume=False, device='auto', seed_batch_size='auto',
     saved_steps = saved_selection.get('steps_per_seed', 1_000_000)
     if resume and (seeds not in (None, saved_seeds) or steps not in (None, saved_steps)):
         raise ValueError(f'This comparison was started with {saved_seeds} seeds of {saved_steps} steps')
+    saved_max = saved_selection.get('max_seeds')
+    if resume and max_seeds not in (None, saved_max):
+        raise ValueError(f'This comparison was started with --max-seeds {saved_max}')
     seeds = saved_seeds if resume else (seeds or 256)
     steps = saved_steps if resume else (steps or 1_000_000)
+    max_seeds = saved_max if resume else max_seeds
+    if max_seeds is not None and max_seeds < seeds:
+        raise ValueError('max_seeds must be at least seeds')
     if not resume:
         rollouts.atomic_write(root/'comparison.json', lambda stream: stream.write(
-            json.dumps(dict(schema=1, seeds=seeds, steps_per_seed=steps,
+            json.dumps(dict(schema=1, seeds=seeds, steps_per_seed=steps, max_seeds=max_seeds,
                             groups=list(selected_groups), algorithms=algorithms)).encode()))
     with (root/'.continuation.lock').open('w') as lock:
         lock_exclusive(lock)
@@ -269,4 +300,5 @@ def comparison(root, *, resume=False, device='auto', seed_batch_size='auto',
                     training_profile='matched', include_lqr_reference=False)
             staging.rename(target)
         run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_workers,
-                                algorithms=algorithms, groups=groups, saved_config=saved_config)
+                                algorithms=algorithms, groups=groups, saved_config=saved_config,
+                                grow=True, max_seeds=max_seeds)

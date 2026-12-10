@@ -229,7 +229,7 @@ def cmd_comparison(args):
     comparison(args.root, resume=args.command == 'resume', device=args.device,
                seed_batch_size=args.seed_batch_size, workers_per_gpu=args.workers_per_gpu,
                cpu_workers=args.cpu_workers, algorithms=args.algos, groups=args.groups,
-               saved_config=args.saved_config, seeds=args.seeds, steps=args.steps)
+               saved_config=args.saved_config, seeds=args.seeds, steps=args.steps, max_seeds=args.max_seeds)
 
 
 def cmd_inspect(args):
@@ -283,7 +283,11 @@ def build_parser() -> argparse.ArgumentParser:
                     "a number N: every batch is exactly N seeds, no probe")
         p.add_argument('--cpu-workers', type=int, default=4)
         p.add_argument('--seeds', type=int, default=None,
-                       help='total seeds per problem and algorithm (compare-all default: 256; resume uses the saved value)')
+                       help='minimum seeds per problem and algorithm (compare-all default: 256; resume uses the saved value); '
+                            'GPU algorithms that share large batches train more if the GPU still has room')
+        p.add_argument('--max-seeds', type=int, default=None,
+                       help='ceiling on seeds per problem and algorithm when the GPU could fill more (default: none; '
+                            'resume uses the saved value)')
         p.add_argument('--steps', type=int, default=None,
                        help='training steps per seed (compare-all default: 1,000,000; resume uses the saved value)')
         p.add_argument('--algos', nargs='+', choices=sorted(rollouts.ALGO_CHOICES),

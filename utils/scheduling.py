@@ -1,6 +1,6 @@
 """Problem queues feeding bounded CPU and GPU batch workers."""
 
-from collections import OrderedDict, deque
+from collections import Counter, OrderedDict, deque
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -12,11 +12,13 @@ import gc
 import json
 import os
 import signal
+import sys
 import time
 import traceback
 
 import numpy as np
 
+from algos.families import get_algorithm
 from utils import envs, gpu, optim, resources, rollouts
 from utils.progress import ComparisonProgress
 
@@ -31,6 +33,7 @@ STEADY_WAIT = 30.    # longest wait for running batches to leave warmup before m
 # large batch: their training sees a problem only through batched calls (envs.MixedProblem).
 POOLED = ('ppo-nn', 'ppo-lg', 'td3-nn', 'td3-lg', 'sac-nn', 'ddpg-nn', 'td-mpc2-nn')
 FULL_BATCH = 0.9  # a large batch this close to its size counts as full for growing it
+JOIN_WAIT = 10.   # seconds without a new problem before a pool stops waiting for the rest
 PROBE_SIZES = Path(os.environ.get('XDG_CACHE_HOME', Path.home()/'.cache'))/'rl-exposition'/'probe_sizes.json'
 
 
@@ -275,6 +278,8 @@ class SharedBatchQueue:
         # concurrent batches raised one at a time while real finished batches show more throughput.
         self.plans = {}
         self.problem_pools = {}  # algo + config + shape + discount + devices -> problems sharing large batches
+        self.expected = Counter()  # algorithm -> problems queued for it; a pool waits for them before its first batch
+        self.one_batch = False  # seeds per problem already fill the GPU: a pool's batch is all of them
         self.saved_sizes = _load_sizes()  # GPU model + configuration -> size chosen in earlier runs
         self.saved_costs = _load_costs()  # same keys -> memory per seed measured in earlier runs
         self.batches_done = 0  # real batches finished; waiting jobs re-probe when it changes
@@ -738,6 +743,84 @@ class SharedBatchQueue:
                 self._remember_size(key, best)
         return best
 
+    def _problem_key(self, algo, cfg, settings, instance, identity, device):
+        """Probe key: every problem is probed for itself (bottom-up), on every device."""
+        worker_cfg = replace(cfg, device=device) if hasattr(cfg, 'device') else cfg
+        key = (algo, settings, instance.n_state, instance.n_control, identity, device)
+        self._restore_cost(key)
+        return worker_cfg, key
+
+    def _need(self, algo, instance, key, worker_cfg, device, count, lone):
+        """Called with the lock held: measured memory if known, else the conservative estimate."""
+        if self.resources is None:
+            return None
+        cost = self.costs.get(key)
+        if cost is not None:
+            return resources.measured_batch(cost, count, device)
+        need = resources.estimate_batch(algo, instance, worker_cfg, count, device)
+        if lone:
+            # A lone chunk whose estimate exceeds the machine runs alone instead of never.
+            try:
+                need = resources.cap_unmeasured(need, resources.read_snapshot(device))
+            except (OSError, RuntimeError):
+                pass
+        return need
+
+    def seeds_to_fill(self, job, problems, low, high=None):
+        """Seeds per problem for ``problems`` problems of job's algorithm sharing large batches:
+        the probe grows past the job's own seeds until total GPU throughput stops rising or memory
+        is full (size S), then n = S / problems, at least ``low``, at most ``high``.
+        Algorithms that cannot share a large GPU batch keep ``low``."""
+        algo = job['algo_name']
+        definition = get_algorithm(algo)
+        if algo not in POOLED or job.get('seed_batch_size') != 'auto' or self.resources is None:
+            return low
+        devices = self.select_devices(job['device'], supports_gpu='cuda' in definition.devices, label=algo)
+        if 'cpu' in devices:
+            return low
+        params = dict(job.get('problem_params') or {})
+        instance = envs.make_problem(job['problem_name'], job['gamma'], **params)
+        if hasattr(instance, 'cost_tail_bound'):
+            return low
+        cfg = rollouts.make_config(rollouts.get_algo(algo), job.get('overrides'))
+        settings = json.dumps({k: v for k, v in asdict(cfg).items() if k != 'device'}, sort_keys=True, default=str)
+        identity = json.dumps([job['problem_name'], job['gamma'], params], sort_keys=True, default=str)
+        with self.lock:
+            device = self._choose_device(devices)
+        worker_cfg, key = self._problem_key(algo, cfg, settings, instance, identity, device)
+        piece = rollouts.AUTO_CHUNK
+        most = problems*high if high else sys.maxsize  # no ceiling: throughput or memory stops it
+        label = f'{algo}: seed count'
+        task = (algo, job['problem_name'], job['gamma'], params, worker_cfg, label, f'{algo} sizing')
+        with self.lock:
+            probe_lock = self.probe_locks.setdefault(device, Lock())
+        with probe_lock:
+            filled = self._choose_size(device, task, key, piece, most,
+                                       lambda n: self._need(algo, instance, key, worker_cfg, device, n, n <= piece))
+        n = max(low, filled // problems)
+        n = min(n, high) if high else n
+        print(f'{algo}: GPU full at {filled} seeds across {problems} problems -> {n} seeds per problem '
+              f'(minimum {low}, maximum {high or "none"})', flush=True)
+        return n
+
+    def _await_members(self, algo, pool):
+        """Before the first probe or batch, wait until every problem of this algorithm in the queue
+        has joined: started earlier, they would size and fill batches from the first arrival alone.
+        Stops waiting once no problem has joined for JOIN_WAIT seconds (finished or unpooled jobs)."""
+        expected = self.expected.get(algo, 0)
+        count, since = -1, time.monotonic()
+        while not self.stopped.is_set():
+            with self.lock:
+                joined = len(pool.members)
+            if joined >= expected:
+                return
+            if joined != count:
+                count, since = joined, time.monotonic()
+            elif time.monotonic()-since >= JOIN_WAIT:
+                print(f'{algo}: {joined} of {expected} problems joined the large batches; starting', flush=True)
+                return
+            time.sleep(.1)
+
     def run(self, algo, problem, gamma, params, chunks, cfg, devices, progress, completed, grow=True):
         """Train chunks; grow=True lets the probe join chunks into bigger GPU batches,
         grow=False keeps every batch exactly one chunk (a fixed --seed-batch-size)."""
@@ -749,27 +832,10 @@ class SharedBatchQueue:
         identity = json.dumps([problem, gamma, params], sort_keys=True, default=str)
 
         def context(device):
-            """Probe key: every problem is probed for itself (bottom-up), on every device."""
-            worker_cfg = replace(cfg, device=device) if hasattr(cfg, 'device') else cfg
-            key = (algo, settings, instance.n_state, instance.n_control, identity, device)
-            self._restore_cost(key)
-            return worker_cfg, key
+            return self._problem_key(algo, cfg, settings, instance, identity, device)
 
         def need_for(key, worker_cfg, device, count, lone):
-            """Called with the lock held: measured memory if known, else the conservative estimate."""
-            if self.resources is None:
-                return None
-            cost = self.costs.get(key)
-            if cost is not None:
-                return resources.measured_batch(cost, count, device)
-            need = resources.estimate_batch(algo, instance, worker_cfg, count, device)
-            if lone:
-                # A lone chunk whose estimate exceeds the machine runs alone instead of never.
-                try:
-                    need = resources.cap_unmeasured(need, resources.read_snapshot(device))
-                except (OSError, RuntimeError):
-                    pass
-            return need
+            return self._need(algo, instance, key, worker_cfg, device, count, lone)
 
         def launch(device, size):
             worker_cfg, key = context(device)
@@ -917,6 +983,9 @@ class SharedBatchQueue:
     def _lead_pool(self, algo, devices, pool):
         """Probe each problem once, then run one large batch at a time, filled in order by each
         problem's measured memory, until no member has seeds left."""
+        if not getattr(pool, 'joined', False):
+            self._await_members(algo, pool)
+            pool.joined = True
         pending = {}
         while True:
             if self.stopped.is_set():
@@ -928,7 +997,9 @@ class SharedBatchQueue:
             if not live and not pending:
                 return
             if live and not pending and idle:
-                if pool.size is None and not self._resume_pool(device, pool, live):
+                if pool.size is None and self.one_batch:
+                    self._size_one_batch(device, pool, live)
+                elif pool.size is None and not self._resume_pool(device, pool, live):
                     self._probe_member(algo, device, live[0], live, pool)  # The pool's only probe.
                     continue
                 group, need, worker_cfg = self._fill_large_batch(algo, device, live, pool)
@@ -955,6 +1026,15 @@ class SharedBatchQueue:
                 group, started = pending.pop(future)
                 self._deliver_large_batch(future, group, pool)
                 self._grow_pool(pool, sum(len(chunk) for _, _, chunk, _ in group), time.monotonic()-started)
+
+    def _size_one_batch(self, device, pool, live):
+        """Seeds per problem were chosen to fill the GPU: the batch is every seed of every problem.
+        No remembered size and no second probe; memory, checked piece by piece, splits it."""
+        with self.lock:
+            pool.size, pool.growing = sum(len(chunk) for m in live for _, chunk in m.items), False
+            pool.measured = next((key for key in (m.context(device)[1] for m in live) if key in self.costs), None)
+        print(f'{live[0].label.rsplit(":", 1)[-1].strip()}: one large batch of up to {pool.size} seeds '
+              f'across {len(live)} problems', flush=True)
 
     def _grow_pool(self, pool, seeds, seconds):
         """Real batches set the size: after a full batch, double while seeds per second still rise
@@ -1134,6 +1214,8 @@ def run_comparison_jobs(jobs, workers_per_gpu=2, cpu_workers=4):
         return
     with ComparisonProgress(jobs, workers_per_gpu, cpu_workers) as display, \
             SharedBatchQueue(workers_per_gpu, cpu_workers, display=display, resources=resources.ResourceController()) as batches:
+        batches.expected.update(job['algo_name'] for job in jobs)
+        batches.one_batch = any([job.pop('one_batch', False) for job in jobs])  # not run() arguments
         coordinators = ThreadPoolExecutor(max_workers=len(jobs))
         futures = [coordinators.submit(rollouts.run, **job, batch_queue=batches) for job in jobs]
         try:
@@ -1146,3 +1228,22 @@ def run_comparison_jobs(jobs, workers_per_gpu=2, cpu_workers=4):
             raise
         finally:
             coordinators.shutdown(wait=True, cancel_futures=True)
+
+
+def seeds_to_fill(jobs, low, high=None, workers_per_gpu=1, cpu_workers=1):
+    """Seeds per problem for one algorithm's jobs: at least ``low``, at most ``high`` (None: no
+    ceiling), otherwise as many as fill the GPU when its problems share one large batch.
+    Probes on the most common problem family (e.g. the ten NLQRs), whose count is the share."""
+    if not jobs:
+        return low
+    names = Counter(job['problem_name'] for job in jobs)
+    family, problems = names.most_common(1)[0]
+    job = next(job for job in jobs if job['problem_name'] == family)
+    definition = get_algorithm(job['algo_name'])
+    if job['algo_name'] not in POOLED or job.get('seed_batch_size') != 'auto':
+        return low
+    if 'cpu' in gpu.select_devices(job['device'], supports_gpu='cuda' in definition.devices, label=job['algo_name']):
+        return low
+    with SharedBatchQueue(workers_per_gpu, cpu_workers, resources=resources.ResourceController()) as batches:
+        return batches.seeds_to_fill(job, problems, low, high)
+
