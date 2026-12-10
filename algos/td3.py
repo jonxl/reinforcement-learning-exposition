@@ -476,7 +476,7 @@ DTYPE = networks.DTYPE
 class NNConfig:
     implementation_version: str = "paper-v2"
     device: str = "cpu"
-    precision: str = "float64"  # Preserve existing experiments; float32/auto are explicit choices.
+    precision: str = "auto"  # float32 on CUDA (float64 is ~1/32 speed there), float64 on CPU; as ppo-nn
     """[paper] = Fujimoto et al. (2018); [ppo-nn] = as ``algos.ppo`` where the paper is silent;
     [shared] as in ``algos.td3.LGConfig`` (the matched protocol's value)."""
 

@@ -202,7 +202,7 @@ class NNConfig:
     initialization and initial temperature are explicit project choices.
     """
     device: str = 'cpu'
-    precision: str = 'float64'  # Match existing TD3-NN defaults; auto is opt-in.
+    precision: str = 'auto'  # as td3-nn: float32 on CUDA, float64 on CPU
     hidden_sizes: tuple[int, ...] = (256, 256)
     batch_size: int = 256
     lr: float = 3e-4

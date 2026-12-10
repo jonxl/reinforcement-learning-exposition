@@ -49,9 +49,9 @@ This is a project implementation, not the authors' software.
 
 ## Comparison and results
 
-Networks default to float64, matching current TD3-NN. Explicit precision
-`auto` chooses float32 on CUDA and float64 on CPU; it is never selected
-silently. Plant dynamics, costs and scoring remain NumPy float64. Precision
+Networks default to precision `auto`, as TD3-NN and PPO-NN: float32 on CUDA
+(float64 runs at a small fraction of float32 speed on most GPUs) and float64
+on CPU; `float64` remains available explicitly. Plant dynamics, costs and scoring remain NumPy float64. Precision
 is recorded and must be reported when comparing differently configured runs.
 
 The runner supplies the same problems, training seeds, per-seed interaction

@@ -116,7 +116,8 @@ def test_registry_and_memory_admission():
     a=resources.estimate_batch('sac-nn',p,cfg,1,'cuda:0')
     b=resources.estimate_batch('sac-nn',p,cfg,4,'cuda:0')
     assert b.ram>a.ram and b.gpu>a.gpu>0
-    assert resources.estimate_batch('sac-nn',p,replace(cfg,precision='float32'),4,'cuda:0').gpu<b.gpu
+    wide=resources.estimate_batch('sac-nn',p,replace(cfg,precision='float64'),4,'cuda:0')
+    assert resources.estimate_batch('sac-nn',p,replace(cfg,precision='float32'),4,'cuda:0').gpu<wide.gpu
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(),reason='requires CUDA')
@@ -189,6 +190,6 @@ def test_shared_nlqr_suite_writes_sac_learning_curves_and_reports(tmp_path,monke
 def test_default_width_and_precision_cuda_update():
     cfg=sac.NNConfig(device='cuda:0',total_steps=3,warmup=1,n_checkpoints=1,eval_horizon=64)
     r=sac.train_nn(envs.make_problem('nlqr_energy',gamma=.5),[3],cfg)
-    assert r['precision']=='float64' and r['critic_updates']==2
+    assert r['precision']=='float32' and r['critic_updates']==2
     assert not r['diverged'].any()
     assert np.isfinite(r['soft_q_x0']).all()

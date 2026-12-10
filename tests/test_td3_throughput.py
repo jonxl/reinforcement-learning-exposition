@@ -35,7 +35,7 @@ def test_q1_training_matches_twin_reference(monkeypatch):
 
 
 def test_precision_is_explicit_and_recorded():
-    assert td3.NNConfig().precision == 'float64'
+    assert td3.NNConfig().precision == 'auto'
     cfg = td3.NNConfig(precision='float32',hidden_sizes=(8,6),total_steps=8,
                        warmup=4,batch_size=2,n_checkpoints=1,eval_horizon=32)
     result = td3.train_nn(envs.make_problem('lqr',gamma=.5),[3,7],cfg)
@@ -45,7 +45,7 @@ def test_precision_is_explicit_and_recorded():
 
 def test_legacy_resume_keeps_float64(tmp_path):
     config = dict(hidden_sizes=(4,4),total_steps=4,warmup=2,batch_size=2,
-                  n_checkpoints=1,eval_horizon=32)
+                  n_checkpoints=1,eval_horizon=32,precision='float64')
     folder = rollouts.run('td3-nn',n_seeds=1,workers=1,gamma=.5,
                           overrides=config,out_dir=tmp_path/'run')
     path = folder/'meta.json'

@@ -132,7 +132,7 @@ selection. A `null` TD-MPC2-NN `warmup` selects the heuristic described below.
 | --- | --- | --- |
 | `implementation_version` | `paper-v2` | — |
 | `device` | `cpu` | — |
-| `precision` | `float64` | — |
+| `precision` | `auto` (float32 on CUDA, float64 on CPU) | as PPO-NN |
 | `hidden_sizes` | `(400, 300)` | — |
 | `actor_out_gain` | `0.01` | — |
 | `critic_out_gain` | `1.0` | — |
@@ -160,7 +160,7 @@ selection. A `null` TD-MPC2-NN `warmup` selects the heuristic described below.
 | --- | --- | --- |
 | `implementation_version` | `paper-v1` | — |
 | `device` | `cpu` | — |
-| `precision` | `float64` | as TD3-NN |
+| `precision` | `auto` | as TD3-NN |
 | `hidden_sizes` | `(400, 300)` | paper |
 | `batch_norm` | `true` | paper |
 | `bn_eps` | `1e-05` | PyTorch default (paper silent) |
@@ -336,9 +336,9 @@ the actor/critics; use a larger budget to study learning.
 | Monte Carlo | Greedy table policy | CPU, NumPy |
 | PPO-NN | Neural mean action | CPU/CUDA; `auto` precision means float64 on CPU, float32 on GPU |
 | PPO-LG | Linear mean action; exact linear cost where supported, rollout otherwise | CPU, NumPy |
-| TD3-NN | Deterministic neural actor | CPU/CUDA; float64 default, float32/auto available explicitly |
+| TD3-NN | Deterministic neural actor | CPU/CUDA; `auto` precision means float64 on CPU, float32 on GPU |
 | TD3-LG | Deterministic linear actor | CPU, NumPy |
-| DDPG-NN | Deterministic neural actor, batch-normalization running statistics | CPU/CUDA; float64 default, float32/auto available explicitly |
+| DDPG-NN | Deterministic neural actor, batch-normalization running statistics | CPU/CUDA; `auto` precision means float64 on CPU, float32 on GPU |
 | DDPG-LG | Linear gain: exact cost on unbounded LQR; squashed actor rollout on bounded LQR | CPU, NumPy (TD3-LG's closed-form gradients) |
 | TD-MPC2-NN | Sampling planner; mean cost over 3 fixed evaluation streams | CPU/CUDA; float64 CPU / float32 GPU with `auto` precision |
 | TD-MPC2-LG | Sampling planner; mean cost over 3 fixed evaluation streams | CPU, NumPy and float64 structured PyTorch autograd |

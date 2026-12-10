@@ -84,7 +84,7 @@ class NNConfig:
 
     implementation_version: str = "paper-v1"
     device: str = "cpu"
-    precision: str = "float64"  # as td3-nn; float32/auto are explicit choices
+    precision: str = "auto"  # as td3-nn: float32 on CUDA, float64 on CPU
 
     hidden_sizes: tuple[int, ...] = (400, 300)  # [paper] ReLU hidden layers, actor and critic
     batch_norm: bool = True  # [paper] state input, actor layers, critic layers before the action
