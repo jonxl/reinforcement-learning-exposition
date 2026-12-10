@@ -6,6 +6,11 @@ See [Structured SAC for LQR](sac-lqr.md) for its actor/critic representations,
 entropy objective, declared defaults and evaluation convention. The historical
 seven-variant configurations below are unchanged; SAC must be selected explicitly.
 
+`ddpg-nn` (alias `ddpg`, for NLQR) and `ddpg-lg` (for LQR) implement DDPG
+(Lillicrap et al. 2015) and are also selected explicitly; the default comparison
+lists do not include them. Their rows are added to the tables below; see
+[DDPG](ddpg.md) for the paper settings and the choices the paper leaves open.
+
 [README](../README.md) · [Running experiments](usage.md) · [Reading the graphs](reading-the-graphs.md) · [Creating reports](reports.md)
 
 This reference describes the current implementations and default settings. Values
@@ -30,6 +35,8 @@ policies. `S` is the observation dimension and `A` is the action dimension.
 | `ppo-lg` | 1 linear-Gaussian actor | 1 quadratic-feature state-value critic | None | State-independent log standard deviation |
 | `td3-nn` | 1 deterministic neural actor | 2 neural Q critics | 1 actor + 2 Q critics | None |
 | `td3-lg` | 1 deterministic linear actor | 2 quadratic-feature Q critics | 1 actor + 2 Q critics | None |
+| `ddpg-nn` | 1 deterministic neural actor | 1 neural Q critic | 1 actor + 1 Q critic | Batch-normalization running statistics (not trained) |
+| `ddpg-lg` | 1 deterministic linear actor | 1 quadratic-feature Q critic | 1 actor + 1 Q critic | None |
 | `td-mpc2-nn` | 1 neural Gaussian policy prior | 5 distributional Q critics | 5 Q critics | 1 encoder, 1 latent dynamics model, 1 distributional cost model |
 | `td-mpc2-lg` | 1 linear-Gaussian policy prior | 2 quadratic-feature cost critics | 2 cost critics | 1 linear dynamics model, 1 quadratic-feature stage-cost model |
 
@@ -48,6 +55,8 @@ Arrows include input and output dimensions. Hidden layers exclude the output.
 | PPO-NN value critic | `S → 64 → 64 → 1` | tanh hidden layers, linear output |
 | TD3-NN actor | `S → 400 → 300 → A` | ReLU hidden layers; scaled tanh output on every task |
 | Each TD3-NN critic | `(S+A) → 400`; concatenate action again; `(400+A) → 300 → 1` | ReLU hidden layers, linear output |
+| DDPG-NN actor | `S → 400 → 300 → A` | BatchNorm on the state input and both hidden layers (before ReLU); scaled tanh output |
+| DDPG-NN critic | `S → 400`; concatenate action; `(400+A) → 300 → 1` | BatchNorm on the state input and the first hidden layer only (before the action enters); ReLU hidden layers, linear output |
 | TD-MPC2-NN encoder | `S → 256 → 512` | LayerNorm + Mish, then LayerNorm + SimNorm |
 | TD-MPC2-NN dynamics | `(512+A) → 512 → 512 → 512` | LayerNorm + Mish hidden layers; LayerNorm + SimNorm output |
 | TD-MPC2-NN cost | `(512+A) → 512 → 512 → 101` | LayerNorm + Mish hidden layers; linear bin logits |
@@ -70,7 +79,8 @@ planning use evaluation mode; online critic dropout is active during learning.
 | Algorithm | Policy / prior | Value or model representation |
 | --- | --- | --- |
 | PPO-LG | Mean `-Kx`, diagonal Gaussian variance | `V(x)` linear in constant, state coordinates and unique quadratic state features |
-| TD3-LG | `-Kx`, clipped to the physical bound when present | Each `Q(x,u)` is a symmetric quadratic in concatenated state/action plus a constant |
+| TD3-LG | `b·tanh(-Kx/b)` when bounded (`actor_output="tanh"`, the paper's final tanh; `"clip"` reproduces the original `clip(-Kx)`), `-Kx` otherwise | Each `Q(x,u)` is a symmetric quadratic in concatenated state/action plus a constant |
+| DDPG-LG | `b·tanh(-Kx/b)` when bounded, `-Kx` otherwise | One `Q(x,u)`, a symmetric quadratic in concatenated state/action plus a constant; LQR only |
 | TD-MPC2-LG | Mean `-Kx`, diagonal Gaussian variance; clip sampled bounded actions | Learned `x_next = Ax + Bu`; stage cost and two terminal cost critics are symmetric quadratics plus constants; observed state is the latent state |
 | Monte Carlo | Epsilon-greedy over a discrete action grid | One Q table and visit-count table, with `41^S` state cells and 61 scalar actions by default |
 
@@ -142,6 +152,49 @@ selection. A `null` TD-MPC2-NN `warmup` selects the heuristic described below.
 | `eval_horizon` | `5000` | `5000` |
 | `init_gain` | — | `0.0` |
 | `critic_init_std` | — | `0.01` |
+| `actor_output` | — | `tanh` |
+
+### DDPG
+
+| Field | `ddpg-nn` | Source |
+| --- | --- | --- |
+| `implementation_version` | `paper-v1` | — |
+| `device` | `cpu` | — |
+| `precision` | `float64` | as TD3-NN |
+| `hidden_sizes` | `(400, 300)` | paper |
+| `batch_norm` | `true` | paper |
+| `bn_eps` | `1e-05` | PyTorch default (paper silent) |
+| `bn_momentum` | `0.1` | PyTorch default (paper silent) |
+| `final_init` | `0.003` | paper: last layer `U[-3e-3, 3e-3]`, others `U[-1/sqrt(fan_in), 1/sqrt(fan_in)]` |
+| `actor_lr` | `0.0001` | paper |
+| `critic_lr` | `0.001` | paper |
+| `weight_decay` | `0.01` | paper (L2 on Q; applied to weight matrices) |
+| `tau` | `0.001` | paper |
+| `batch_size` | `64` | paper |
+| `replay_capacity` | `1000000` | paper (FIFO) |
+| `ou_theta` | `0.15` | paper |
+| `ou_sigma` | `0.2` | paper (physical action units) |
+| `warmup` | `0` | paper (no random warm-up; learning starts once 64 transitions are stored) |
+| `update_every` | `1` | paper |
+| `episode_length` | `500` | shared |
+| `action_scale` | `1.0` | as TD3-NN |
+| `total_steps` | `1000000` | — |
+| `n_checkpoints` | `20` | — |
+| `eval_horizon` | `5000` | — |
+
+`ddpg-lg` shares every row above that applies to a linear actor and quadratic
+critic (learning rates, `weight_decay` on the quadratic coefficients only, `tau`,
+`batch_size`, `replay_capacity`, OU noise, `warmup`, `update_every`,
+`episode_length`). It replaces the network fields with `init_limit = 0.003` (K and
+critic coefficients `~ U[-3e-3, 3e-3]`) and has `action_scale = 2.0` (the warm-up
+range on unbounded LQR), `implementation_version = structured-ddpg-v1`.
+
+Each environment step after the first 64 performs one critic step, one actor step
+through the updated critic, and a soft update of both targets (Algorithm 1). There
+is one critic and no target smoothing or delay. The Ornstein–Uhlenbeck noise
+restarts at zero each episode. Batch normalization uses minibatch statistics in
+training, including for the target networks on next states, and running averages
+for exploration and evaluation.
 
 ### TD-MPC2
 
@@ -285,6 +338,8 @@ the actor/critics; use a larger budget to study learning.
 | PPO-LG | Linear mean action; exact linear cost where supported, rollout otherwise | CPU, NumPy |
 | TD3-NN | Deterministic neural actor | CPU/CUDA; float64 default, float32/auto available explicitly |
 | TD3-LG | Deterministic linear actor | CPU, NumPy |
+| DDPG-NN | Deterministic neural actor, batch-normalization running statistics | CPU/CUDA; float64 default, float32/auto available explicitly |
+| DDPG-LG | Linear gain: exact cost on unbounded LQR; squashed actor rollout on bounded LQR | CPU, NumPy (TD3-LG's closed-form gradients) |
 | TD-MPC2-NN | Sampling planner; mean cost over 3 fixed evaluation streams | CPU/CUDA; float64 CPU / float32 GPU with `auto` precision |
 | TD-MPC2-LG | Sampling planner; mean cost over 3 fixed evaluation streams | CPU, NumPy and float64 structured PyTorch autograd |
 
@@ -311,6 +366,7 @@ reports does not change the implementation that produced their arrays.
 | --- | --- |
 | PPO-NN | [Schulman et al. (2017), §6.1 and Table 3](https://arxiv.org/pdf/1707.06347): MuJoCo policy width/activation and optimization settings; separate value network. The paragraph explicitly specifies policy width, not a separate critic width. |
 | TD3-NN | [Fujimoto et al. (2018), §6.1 and Appendix C](https://arxiv.org/pdf/1802.09477): 400–300 architecture, twin critics, delayed updates and smoothing. |
+| DDPG-NN | [Lillicrap et al. (2015), Algorithm 1, §3 and §7](https://arxiv.org/pdf/1509.02971): low-dimensional 400–300 networks, batch normalization, initialization, learning rates, weight decay, `tau`, minibatch, replay size and Ornstein–Uhlenbeck exploration. |
 | TD-MPC2-NN | [Hansen et al. (2024), Appendix H](https://arxiv.org/pdf/2310.16828): default 5M state-based single-task architecture and settings. Implementation details checked against upstream commit `57158282b46ebc5c329c5be9cfe2b0094126d1ca`. Table 8 specifies encoder LR `1e-4`; that release's code uses `0.3 * lr`. This project follows the table. |
 | Structured variants | Project linear/quadratic adaptations of the corresponding algorithms; not the papers' neural architectures. |
 | Monte Carlo | First-visit, epsilon-greedy control following Sutton & Barto §5.4, with project-specific grids. |

@@ -29,7 +29,7 @@ STEADY_WAIT = 30.    # longest wait for running batches to leave warmup before m
 # Batch sizes earlier runs chose, per GPU model and configuration: the next run's probe starts there.
 # Algorithms whose seeds of different problems (same config, shape and discount) train in one
 # large batch: their training sees a problem only through batched calls (envs.MixedProblem).
-POOLED = ('ppo-nn', 'ppo-lg', 'td3-nn', 'td3-lg')
+POOLED = ('ppo-nn', 'ppo-lg', 'td3-nn', 'td3-lg', 'sac-nn', 'ddpg-nn')
 FULL_BATCH = 0.9  # a large batch this close to its size counts as full for growing it
 PROBE_SIZES = Path(os.environ.get('XDG_CACHE_HOME', Path.home()/'.cache'))/'rl-exposition'/'probe_sizes.json'
 

@@ -26,6 +26,8 @@ def jobs(device):
                        hidden_size=16, n_checkpoints=1, eval_horizon=16),
         'td3-nn': dict(total_steps=128, hidden_sizes=(16, 16), warmup=4, batch_size=4,
                        n_checkpoints=1, eval_horizon=16),
+        'ddpg-nn': dict(total_steps=128, hidden_sizes=(16, 16), batch_size=4,
+                        n_checkpoints=1, eval_horizon=16),
         'td-mpc2-nn': dict(total_steps=128, hidden_size=16, encoder_dim=16, latent_dim=4, simnorm_dim=4, pretrain=False, num_bins=11,
                            candidates=4, elites=2, prior_candidates=1, horizon=2,
                            batch_size=4, replay_capacity=64, warmup=4, update_every=4,

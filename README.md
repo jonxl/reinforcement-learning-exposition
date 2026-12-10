@@ -2,7 +2,9 @@
 
 SAC is available as `sac-lg` for LQR and `sac-nn` for LQR/NLQR comparisons.
 See [the structured adaptation](docs/sac-lqr.md) and
-[neural SAC setup and WSL commands](docs/sac-nn.md). Select SAC explicitly;
+[neural SAC setup and WSL commands](docs/sac-nn.md).
+DDPG (Lillicrap et al. 2015) is available as `ddpg-nn` (alias `ddpg`) for NLQR and
+`ddpg-lg` for LQR; see [DDPG](docs/ddpg.md). Select SAC and DDPG explicitly;
 existing comparison defaults are unchanged.
 
 Compare reinforcement-learning algorithms on control problems with known optimal
@@ -116,7 +118,7 @@ Linear-Gaussian PPO: individual runs vary, while the mean reaches a much smaller
 These are historical illustrations from the [first LQR experiment](notes/numerical-experiments/first-ppo-lqr-baseline/first-ppo-lqr-baseline-test.pdf):
 40 seeds per algorithm, one million training steps per seed, discount 0.99, and
 unbounded scalar LQR. The PPO figure uses the original linear-Gaussian implementation.
-They are separate from the bounded seven-algorithm experiment above.
+They are separate from the bounded eleven-algorithm experiment above.
 
 ## Fixed comparison and resume
 
@@ -126,9 +128,10 @@ python scripts/run.py inspect results/full_comparison
 python scripts/run.py resume results/full_comparison
 ```
 
-This fixes 256 seeds and one million interactions per algorithm/problem: all seven
-algorithms on bounded LQR, and Monte Carlo plus the three neural algorithms on ten
-NLQR problems. A shared queue schedules batches subject to memory availability.
+This fixes 256 seeds (`--seeds`) and one million interactions (`--steps`) per
+algorithm/problem: all eleven algorithms on bounded LQR, and Monte Carlo plus the
+five neural algorithms on ten NLQR problems. Algorithms run one at a time; each
+one's batches span all problems and are sized by throughput and memory.
 Resume reuses completed compatible seed batches; interrupted batches restart.
 See [saved results and reruns](docs/usage.md#saved-results-and-reruns).
 Use `compare-all --groups nlqr --algos td3-nn` (or `td-mpc2-nn`) for a fresh

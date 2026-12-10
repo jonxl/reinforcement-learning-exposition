@@ -102,11 +102,11 @@ def test_continuation_snapshot_and_rerun_leave_source_untouched(tmp_path,monkeyp
     monkeypatch.setattr(benchmarks,'run_suite',new_suite)
     monkeypatch.setattr(benchmarks,'comparison_report',lambda roots,out:calls.append('report'))
     continuation.continue_comparison(source,destination)
-    assert calls == ['queue','report']
+    assert calls == ['report']  # the manifest lists no algorithms: nothing to queue
     assert (destination/'lqr/raw-data').read_bytes() == b'preserve me'
     calls.clear()
     continuation.continue_comparison(source,destination)
-    assert calls == ['queue','report']
+    assert calls == ['report']  # the manifest lists no algorithms: nothing to queue
     assert (source/'lqr/problems.json').read_text() == original
     assert (source/'lqr/raw-data').read_bytes() == b'preserve me'
     with pytest.raises(ValueError,match='separate'):

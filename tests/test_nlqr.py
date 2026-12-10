@@ -150,6 +150,27 @@ def test_ppo_seeds_of_mixed_problems_train_as_if_alone():
         assert np.array_equal(mixed["gains"][part], alone["gains"])
 
 
+@pytest.mark.parametrize("name", ["sac-nn", "ddpg-nn"])
+def test_neural_seeds_of_mixed_problems_train_as_if_alone(name):
+    from algos import ddpg, sac
+    from utils.scheduling import POOLED
+    assert name in POOLED
+    train, cfg = {
+        "sac-nn": (sac.train_nn, sac.NNConfig(hidden_sizes=(8, 8), total_steps=12, warmup=2, batch_size=4,
+                                              episode_length=4, n_checkpoints=2, eval_horizon=64)),
+        "ddpg-nn": (ddpg.train_nn, ddpg.NNConfig(hidden_sizes=(8, 8), total_steps=120, batch_size=8,
+                                                 episode_length=50, n_checkpoints=2, eval_horizon=64)),
+    }[name]
+    a, b = envs.nlqr(0.99, k=1.0), envs.nlqr(0.99, k=3.0, x0=[0.5, 1.0])
+    s = seeds.draw_seeds(4, master_seed=4)
+    mixed = train(envs.MixedProblem([a, b], [0, 0, 1, 1]), s, cfg)
+    for p, part in ((a, slice(0, 2)), (b, slice(2, 4))):
+        alone = train(p, s[part], cfg)
+        for key in ("gaps", "gains", "unstable"):
+            # Batched matmul over a different seed count may round 1 ulp apart (see test_ddpg_nn).
+            np.testing.assert_allclose(mixed[key][part], alone[key], rtol=1e-7, atol=1e-10, err_msg=key)
+
+
 def test_monte_carlo_table_handles_two_states():
     prob = envs.nlqr(0.99)
     cfg = mc.Config(total_steps=2_000, horizon=100, n_checkpoints=1, eval_horizon=300, n_bins=11)

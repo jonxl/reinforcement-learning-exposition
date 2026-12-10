@@ -20,6 +20,8 @@ def small_config(name):
         common.update(warmup=2,batch_size=2,episode_length=4,update_every=2)
         if name.endswith('nn'):
             common['hidden_sizes'] = (8,6)
+    elif name.startswith('ddpg'):
+        common.update(batch_size=2,episode_length=4,update_every=2,hidden_sizes=(8,6))
     elif name.startswith('td-mpc2'):
         common.update(horizon=2,warmup=4,update_every=2,episode_length=8,
                       candidates=4,elites=2,prior_candidates=1,iterations=1,eval_streams=2)
@@ -32,7 +34,7 @@ def small_config(name):
     return get_algorithm(name).Config(**common)
 
 
-@pytest.mark.parametrize('name', ['ppo-lg','ppo-nn','td3-lg','td3-nn','td-mpc2-lg','td-mpc2-nn','monte_carlo'])
+@pytest.mark.parametrize('name', ['ppo-lg','ppo-nn','td3-lg','td3-nn','td-mpc2-lg','td-mpc2-nn','monte_carlo','ddpg-nn'])
 def test_measurements_preserve_training_and_capture_actual_evaluations(name):
     algorithm = get_algorithm(name)
     problem = envs.make_problem('nlqr_energy',gamma=.5)

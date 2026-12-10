@@ -175,9 +175,16 @@ def run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_
     problem_count = len({job['out_dir'].parent for job in jobs})
     batches = ('batch sizes chosen by throughput probe' if seed_batch_size == 'auto'
                else f'{seed_batch_size} seeds per batch')
+    order = list(dict.fromkeys(job['algo_name'] for job in jobs))
     print(f'Comparison queue: {problem_count} problems eligible; {batches}; '
-          f'up to {workers_per_gpu} active batches per GPU and {cpu_workers} CPU batches',flush=True)
-    scheduling.run_comparison_jobs(jobs,workers_per_gpu,cpu_workers)
+          f'up to {workers_per_gpu} active batches per GPU and {cpu_workers} CPU batches; '
+          f'one algorithm at a time: {", ".join(order)}',flush=True)
+    # One algorithm owns the machine until every seed of every problem is saved, so its batches
+    # can grow to all of its seeds without sharing the GPU or host RAM; then the next one starts.
+    for index, name in enumerate(order, 1):
+        print(f'Algorithm {index}/{len(order)}: {name}',flush=True)
+        scheduling.run_comparison_jobs([job for job in jobs if job['algo_name'] == name],
+                                       workers_per_gpu,cpu_workers)
     if algorithms is None and groups is None:
         benchmarks.comparison_report(suites,root/'report')
     else:
@@ -253,11 +260,11 @@ def comparison(root, *, resume=False, device='auto', seed_batch_size='auto',
                 shutil.rmtree(staging)
             if group == 'lqr':
                 benchmarks.run_matched(staging, **controls, prepare_only=True,
-                    algorithms=algorithms or ['monte_carlo', 'ppo-lg', 'td3-lg', 'td-mpc2-lg',
-                                'ppo-nn', 'td3-nn', 'td-mpc2-nn'])
+                    algorithms=algorithms or ['monte_carlo', 'ppo-lg', 'td3-lg', 'td-mpc2-lg', 'sac-lg', 'ddpg-lg',
+                                'ppo-nn', 'td3-nn', 'td-mpc2-nn', 'sac-nn', 'ddpg-nn'])
             else:
                 benchmarks.run_suite(staging, **controls, prepare_only=True,
-                    algorithms=algorithms or ['monte_carlo', 'ppo-nn', 'td3-nn', 'td-mpc2-nn'],
+                    algorithms=algorithms or ['monte_carlo', 'ppo-nn', 'td3-nn', 'td-mpc2-nn', 'sac-nn', 'ddpg-nn'],
                     count=10, generator_seed=0, profile='moderate', gamma=.99,
                     training_profile='matched', include_lqr_reference=False)
             staging.rename(target)

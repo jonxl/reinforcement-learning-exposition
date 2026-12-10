@@ -152,6 +152,9 @@ parameters and exact references.
 | `td-mpc2-nn` | Neural encoder, dynamics, cost model, actor prior, and distributional critics | Yes | Yes |
 | `td3-lg` | Deterministic linear actor and twin quadratic-feature critics (TD3) | Yes | Yes |
 | `td3-nn` | Deterministic neural actor (`b·tanh`) and twin neural critics, the paper's 400-300 ReLU networks (TD3) | Yes | Yes |
+| `ddpg-nn` | Deterministic neural actor (`b·tanh`) and one neural critic with batch normalization, the paper's 400-300 ReLU networks and Ornstein–Uhlenbeck exploration (DDPG); select explicitly | Yes | Yes |
+| `ddpg-lg` | Deterministic linear actor and one quadratic-feature critic (DDPG); LQR only; select explicitly | Yes | No |
+| `sac-lg` | Linear-location Gaussian actor and twin quadratic soft-Q critics (SAC); LQR only; select explicitly | Yes | No |
 | `td-mpc2-lg` | Vector linear dynamics, quadratic cost/twin critics and a linear-Gaussian prior | Yes | Yes |
 
 The TD-MPC2 variants are project adaptations, not exact upstream reproductions.
@@ -332,9 +335,14 @@ requires substantially more memory than compact ablations. Start with an explici
 small seed batch and use memory diagnostics when sizing a run.
 Batches larger than eight seeds show a single batch progress row.
 
-`compare-all`, `resume`, and `continue-comparison` use a shared queue across
-problems and algorithms. Seeds are split into chunks of `--seed-batch-size`
-(default 32), and each GPU decides how many chunks to train together:
+`compare-all`, `resume`, and `continue-comparison` run one algorithm at a time,
+in `--algos` order: an algorithm has the whole machine until every seed of every
+selected problem is saved, then the next starts. Within it, a shared queue spans
+all problems. `ppo-nn`, `td3-nn`, `sac-nn` and `ddpg-nn` train the seeds of
+problems with the same shape in one large GPU batch (10 problems x 1000 seeds can
+be one batch of 10,000), grown while seeds per second still rise. Seeds are split
+into chunks of `--seed-batch-size` (default 32), and each GPU decides how many
+chunks to train together:
 
 - **Memory (measured per seed, scaled linearly).** Before any batch has run, the
   queue uses a conservative estimate of model, replay and temporary memory. After

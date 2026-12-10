@@ -287,7 +287,7 @@ def train_nn(problem, seeds, cfg):
     target_entropy = -m if cfg.target_entropy is None else cfg.target_entropy
     replay = Replay(M,n,m,cfg.total_steps,cfg.episode_length)
     alive = np.ones(M,bool)
-    x0 = np.tile(problem.x0,(M,1)); x = x0.copy()
+    x0 = envs.initial_states(problem,M); x = x0.copy()
     rewards = RewardWindow(M)
     updates = 0
     keys = ('steps','gaps','gains','unstable','diverged','final_abs_state',

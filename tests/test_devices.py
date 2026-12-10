@@ -150,9 +150,9 @@ def test_rocm_uses_shared_cuda_seed_scheduler(monkeypatch):
     monkeypatch.setattr(torch.cuda, 'get_device_name', lambda i: f'AMD test GPU {i}')
     probed = []
     monkeypatch.setattr(gpu, '_probe_cuda', probed.append)
-    for algorithm in ('ppo-nn', 'td3-nn', 'td-mpc2-nn'):
+    for algorithm in ('ppo-nn', 'td3-nn', 'td-mpc2-nn', 'ddpg-nn'):
         assert select_devices('auto', label=algorithm) == ['cuda:0', 'cuda:1']
-    assert probed == ['cuda:0', 'cuda:1'] * 3
+    assert probed == ['cuda:0', 'cuda:1'] * 4
     assert rollouts.provenance()['torch_backend'] == 'rocm'
     assert rollouts.provenance()['hip_runtime'] == '7.2'
 

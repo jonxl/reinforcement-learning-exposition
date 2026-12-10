@@ -74,8 +74,8 @@ def test_grouped_report_reuses_runs_and_binds_all_views(tmp_path, monkeypatch):
     monkeypatch.setattr(benchmarks, 'compile_report', lambda out: None)
     out = benchmarks.comparison_report([tmp_path/'lqr', tmp_path/'nlqr'], tmp_path/'report')
     assert len(loaded) == 2*len(VARIANTS)
-    assert rendered[0] == ['ppo-lg', 'td-mpc2-lg', 'td3-lg', 'monte_carlo', 'sac-lg']
-    assert rendered[1] == ['ppo-nn', 'td-mpc2-nn', 'td3-nn', 'monte_carlo', 'sac-nn']
+    assert rendered[0] == ['ppo-lg', 'td-mpc2-lg', 'td3-lg', 'monte_carlo', 'sac-lg', 'ddpg-lg']
+    assert rendered[1] == ['ppo-nn', 'td-mpc2-nn', 'td3-nn', 'monte_carlo', 'sac-nn', 'ddpg-nn']
     assert rendered[2] == list(VARIANTS)
     assert (out/'benchmark.tex').read_text().count('\\input{') == 6
 
@@ -129,7 +129,7 @@ def test_single_seed_report_includes_every_variant(tmp_path):
     assert '400-300' in report['algorithm_roles']['td3-nn']
     for name in names:
         assert report['algorithms'][name]['single_seed'] == 3
-    assert len(report['figures']) == 14  # paginated panels plus ECDF and success rates
+    assert len(report['figures']) == 16  # paginated panels plus ECDF and success rates (11 variants: 6 pages each)
     assert 'seeds_and_mean_04' in {f['stem'] for f in report['figures']}
 
 

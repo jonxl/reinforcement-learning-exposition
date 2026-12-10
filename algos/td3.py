@@ -3,7 +3,8 @@
 Linear/quadratic TD3 variant, the TD3 counterpart of ``algos.ppo`` and ``algos.td_mpc2``.
 Actor and critics are chosen so that, on a linear-quadratic problem, the optimum is representable:
 
-* actor    mu_K(x) = clip(-K x, -b, b), deterministic. The optimal LQR controller is u = -K* x, so the
+* actor    mu_K(x) = b tanh(-K x / b), deterministic (``actor_output="tanh"``, the paper's final tanh;
+  ``"clip"`` gives the original clip(-K x, -b, b)). The optimal LQR controller is u = -K* x, so the
   gap can go to zero and the learned K *is* the gain, scored like PPO-LG's mean by ``envs.score_gains``.
 * critics  Q_i(x, u) = z'W_i z + c_i, z = (x, u), i = 1, 2; as features, w_i . [z_k z_l (doubled for
   k < l), 1], which for a scalar problem are [x^2, 2xu, u^2, 1], the features of TD-MPC2-LG's critics.
@@ -114,6 +115,10 @@ class LGConfig:
     total_steps: int = 1_000_000  # environment steps per seed
     n_checkpoints: int = 20
     eval_horizon: int = envs.EVAL_HORIZON  # scoring rollout; unused where the cost of a gain is exact
+    # [paper] the actor's final tanh bounds its actions (Appendix C): mu_K(x) = b tanh(-K x / b), as
+    # td3-nn, sac-lg and ddpg-lg; "clip" is the original td3-lg actor clip(-K x, -b, b), kept to
+    # reproduce earlier runs (its gradient is zero wherever the actuator saturates).
+    actor_output: str = "tanh"
 
 
 # -- actor and critics ------------------------------------------------------------------------------
@@ -155,18 +160,34 @@ def actions(K: np.ndarray, x: np.ndarray) -> np.ndarray:
     return -(x @ K.transpose(0, 2, 1))
 
 
+ACTOR_OUTPUTS = ("tanh", "clip")
+
+
+def bounded_actions(K: np.ndarray, x: np.ndarray, bound: float | None, output: str = "clip") -> np.ndarray:
+    """mu_K(x): b tanh(-K x / b) ("tanh") or clip(-K x, -b, b) ("clip"); -K x without a bound."""
+    raw = actions(K, x)
+    if bound is None:
+        return raw
+    return bound * np.tanh(raw / bound) if output == "tanh" else np.clip(raw, -bound, bound)
+
+
+def noise_free_actions(K: np.ndarray, x: np.ndarray, bound: float | None, output: str = "clip") -> np.ndarray:
+    """The action noise is added to before the actuator clip: -K x for "clip" (as originally), mu_K(x) for "tanh"."""
+    return actions(K, x) if output == "clip" else bounded_actions(K, x, bound, output)
+
+
 def q_values(w: np.ndarray, x: np.ndarray, u: np.ndarray) -> np.ndarray:
     """Q_i(x, u) of critics w (M, c, p) at x (M, B, n), u (M, B, m) -> (M, c, B)."""
     return w @ features(x, u).transpose(0, 2, 1)
 
 
 def td_target(r: np.ndarray, x_next: np.ndarray, noise: np.ndarray, K_target: np.ndarray,
-              w_target: np.ndarray, gamma: float, bound: float | None) -> np.ndarray:
-    """y = r + gamma min_i Q'_i(x', clip(-K' x' + noise)) per seed and sample (M, B).
+              w_target: np.ndarray, gamma: float, bound: float | None, output: str = "clip") -> np.ndarray:
+    """y = r + gamma min_i Q'_i(x', clip(mu_K'(x') + noise)) per seed and sample (M, B).
 
     ``noise`` is the smoothing noise, already clipped; the episode end is a time limit, never terminal.
     """
-    a = actions(K_target, x_next) + noise
+    a = noise_free_actions(K_target, x_next, bound, output) + noise
     if bound is not None:
         np.clip(a, -bound, bound, out=a)
     return r + gamma * q_values(w_target, x_next, a).min(axis=1)
@@ -181,19 +202,21 @@ def critic_loss_and_grad(w: np.ndarray, phi: np.ndarray, y: np.ndarray) -> tuple
     return (err**2).mean(axis=2).sum(axis=1), (2.0 / phi.shape[1]) * (err @ phi)
 
 
-def actor_grad(K: np.ndarray, w1: np.ndarray, x: np.ndarray, bound: float | None) -> np.ndarray:
+def actor_grad(K: np.ndarray, w1: np.ndarray, x: np.ndarray, bound: float | None,
+               output: str = "clip") -> np.ndarray:
     """Gradient w.r.t. K of the minibatch mean of Q_1(x, mu_K(x)): K (M, m, n), w1 (M, p), x (M, B, n).
 
-    dQ/du = 2 (W z)_u at z = (x, mu_K(x)), and d mu_j / dK_jk = -x_k where the actuator does not saturate.
+    dQ/du = 2 (W z)_u at z = (x, mu_K(x)); d mu_j / dK_jk = -x_k times 1 - tanh^2(raw_j / b) for the
+    tanh actor, or times 1 where the clipped actor does not saturate (0 where it does).
     """
     n, B = x.shape[-1], x.shape[1]
     raw = actions(K, x)
-    a = raw if bound is None else np.clip(raw, -bound, bound)
+    a = bounded_actions(K, x, bound, output)
     z = np.concatenate([x, a], axis=-1)
     W = symmetric(w1, z.shape[-1])
     dq_du = 2.0 * (z @ W[:, :, n:])  # (M, B, m); W is symmetric, so z'W = (Wz)'
     if bound is not None:
-        dq_du *= np.abs(raw) < bound
+        dq_du *= (1.0 - np.tanh(raw / bound) ** 2) if output == "tanh" else np.abs(raw) < bound
     return -(dq_du.transpose(0, 2, 1) @ x) / B
 
 
@@ -258,6 +281,8 @@ def _validate_lg(cfg: LGConfig) -> None:
         raise ValueError("need 0 < tau <= 1, lr > 0 and action_scale > 0")
     if min(cfg.exploration_noise, cfg.policy_noise, cfg.noise_clip, cfg.critic_init_std) < 0.0:
         raise ValueError("noise scales must be nonnegative")
+    if cfg.actor_output not in ACTOR_OUTPUTS:
+        raise ValueError(f"actor_output must be one of {ACTOR_OUTPUTS}")
 
 
 def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
@@ -318,11 +343,13 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
         K, w = actor["K"], critic["w"]
         gaps = np.ones(M)
         unstable = np.ones(M, dtype=bool)
-        if alive.any():
+        if cfg.actor_output == "tanh" and bound is not None:  # the squashed actor is not a plain gain
+            s = envs.score_policy(problem, lambda obs: bounded_actions(K, obs[:, None], bound, "tanh")[:, 0],
+                                  M, cfg.eval_horizon)
+            gaps[alive], unstable[alive] = s["gaps"][alive], s["unstable"][alive]
+        elif alive.any():
             gaps[alive], unstable[alive] = envs.score_gains(problem, K[alive], cfg.eval_horizon, seed_indices=np.flatnonzero(alive))
-        a0 = actions(K, x0[:, None])
-        if bound is not None:
-            np.clip(a0, -bound, bound, out=a0)
+        a0 = bounded_actions(K, x0[:, None], bound, cfg.actor_output)
         with np.errstate(divide="ignore"):
             value = np.where(gaps < 1.0, -problem.J_star / (1.0 - gaps), -np.inf)  # -J(K): what Q_i(x0, mu(x0)) estimates
         out["steps"].append(step)
@@ -347,7 +374,7 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
         if t <= cfg.warmup:
             u = warm[j]
         else:
-            u = actions(actor["K"], x[:, None])[:, 0] + explore[j]
+            u = noise_free_actions(actor["K"], x[:, None], bound, cfg.actor_output)[:, 0] + explore[j]
             if bound is not None:
                 np.clip(u, -bound, bound, out=u)
         cost = problem.stage_cost(x, u)
@@ -368,12 +395,12 @@ def train_lg(problem: envs.Problem, seeds: np.ndarray, cfg: LGConfig) -> dict:
         # 2. critic update every update_every steps; actor and targets every policy_delay critic updates
         if t > cfg.warmup and (t - cfg.warmup) % cfg.update_every == 0:
             xb, ub, rb, xb_next = replay.sample(pick[j])
-            y = td_target(rb, xb_next, smooth[j], target["K"], target["w"], gamma, bound)
+            y = td_target(rb, xb_next, smooth[j], target["K"], target["w"], gamma, bound, cfg.actor_output)
             _, g = critic_loss_and_grad(critic["w"], features(xb, ub), y)
             critic_opt.step(critic, {"w": -g}, alive)
             critic_updates += 1
             if critic_updates % cfg.policy_delay == 0:
-                actor_opt.step(actor, {"K": actor_grad(actor["K"], critic["w"][:, 0], xb, bound)}, alive)
+                actor_opt.step(actor, {"K": actor_grad(actor["K"], critic["w"][:, 0], xb, bound, cfg.actor_output)}, alive)
                 actor_updates += 1
                 for k, params in (("K", actor), ("w", critic)):
                     target[k] = cfg.tau * params[k] + (1.0 - cfg.tau) * target[k]

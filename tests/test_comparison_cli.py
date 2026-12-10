@@ -20,9 +20,12 @@ def test_start_resume_and_rebuild(tmp_path, monkeypatch):
     parser = build_parser()
     args = parser.parse_args(['compare-all', str(root), '--cpu'])
     args.func(args)
-    jobs, gpu, cpu = jobs_seen[-1]
-    assert len(jobs) == 47  # seven LQR algorithms and four on each of ten NLQRs
-    assert (gpu, cpu) == (10, 4)
+    # One runner call per algorithm, each with every problem of that algorithm.
+    runs = len(jobs_seen)
+    assert runs == 11 and all(len({j['algo_name'] for j in call[0]}) == 1 for call in jobs_seen)
+    jobs = [j for call, _, _ in jobs_seen for j in call]
+    assert len(jobs) == 71  # eleven LQR algorithms and six on each of ten NLQRs
+    assert all((gpu, cpu) == (10, 4) for _, gpu, cpu in jobs_seen)
     assert all(j['n_seeds'] == 256 and j['overrides']['total_steps'] == 1_000_000 for j in jobs)
     assert all(j['seed_batch_size'] == 'auto' and j['resume'] for j in jobs)
     assert all('-lg' not in j['algo_name'] for j in jobs if j['problem_name'] == 'nlqr_energy')
@@ -31,16 +34,17 @@ def test_start_resume_and_rebuild(tmp_path, monkeypatch):
         args.func(args)
     args = parser.parse_args(['resume', str(root), '--cpu', '--seed-batch-size', '64'])
     args.func(args)
-    assert all(j['seed_batch_size'] == 64 for j in jobs_seen[-1][0])
+    assert len(jobs_seen) == 2*runs
+    assert all(j['seed_batch_size'] == 64 for call, _, _ in jobs_seen[runs:] for j in call)
     assert all(p.read_bytes() == data for p, data in saved.items())
     args = parser.parse_args(['inspect', str(root)])
     args.func(args)
-    assert len(jobs_seen) == 2
+    assert len(jobs_seen) == 2*runs
     # main's report dispatcher binds this function at module import.
     monkeypatch.setattr('main.comparison_report', benchmarks.comparison_report)
     args = parser.parse_args(['report', str(root)])
     args.func(args)
-    assert len(jobs_seen) == 2 and len(reports) == 3
+    assert len(jobs_seen) == 2*runs and len(reports) == 3
     assert reports[-1] == ([root/'lqr', root/'nlqr'], root/'report')
 
 
@@ -141,6 +145,20 @@ def test_resume_ppo_only_preserves_full_manifests(tmp_path, monkeypatch):
     assert all(p.read_bytes() == contents for p, contents in saved.items())
 
 
+def test_compare_all_runs_one_algorithm_at_a_time(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(scheduling, 'run_comparison_jobs', lambda jobs, *args: calls.append(jobs))
+    monkeypatch.setattr(benchmarks, 'comparison_report', lambda *args, **kwargs: None)
+    algos = ['sac-nn', 'ppo-nn', 'ddpg-nn']
+    continuation.comparison(tmp_path/'run', groups=['nlqr'], algorithms=algos, seeds=1000)
+    assert [{j['algo_name'] for j in jobs} for jobs in calls] == [{a} for a in algos]
+    assert all(len(jobs) == 10 and all(j['n_seeds'] == 1000 for j in jobs) for jobs in calls)
+    calls.clear()
+    continuation.comparison(tmp_path/'all')
+    names = [jobs[0]['algo_name'] for jobs in calls]
+    assert len(names) == len(set(names)) and {'sac-nn', 'ddpg-nn', 'sac-lg', 'ddpg-lg'} <= set(names)
+
+
 def test_saved_ppo_settings_apply_to_unstarted_problems(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(scheduling, 'run_comparison_jobs', lambda jobs, *args: calls.append(jobs))
@@ -167,6 +185,7 @@ def test_saved_ppo_settings_apply_to_unstarted_problems(tmp_path, monkeypatch):
     other.parent.mkdir(parents=True)
     config['horizon'] = 500
     other.write_text(json.dumps({'config': config}))
+    before = len(calls)
     with pytest.raises(ValueError, match='inconsistent'):
         args.func(args)
-    assert len(calls) == 2
+    assert len(calls) == before  # the rejected resume queues nothing
