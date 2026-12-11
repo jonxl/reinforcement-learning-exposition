@@ -172,8 +172,7 @@ def problem_description(meta, save):
 
 
 def benchmark_diagnostics(runs, save, budget):
-    """Additional comparisons from saved measurements; missing data stays explicit."""
-    missing = {c.name:[] for c,_,_ in runs}
+    """The final-gap distribution at the common budget and its summary numbers."""
     summary = {}
     fig,ax = plt.subplots(figsize=(7,4))
     for c,arrays,meta in runs:
@@ -188,130 +187,8 @@ def benchmark_diagnostics(runs, save, budget):
     ax.legend(fontsize=8)
     save(fig,'final_gap_ecdf',f'Final-gap distribution at common budget {int(budget):,}; failures retained')
 
-    fig,axes = plt.subplots(len(SUCCESS_THRESHOLDS),1,figsize=(7,8),squeeze=False)
-    for ax,threshold in zip(axes.flat,SUCCESS_THRESHOLDS):
-        for c,_,_ in runs:
-            ax.plot(c.steps,np.mean(c.gaps<=threshold,axis=0),color=graphs.color(c.name),label=graphs.label(c.name))
-        ax.set(ylim=(0,1),xlabel='Training environment steps',ylabel='Fraction of seeds',
-               title=f'Gap <= {100*threshold:g}% at this checkpoint (not ever achieved)')
-        ax.legend(fontsize=8)
-    save(fig,'success_rates','Success rates at predeclared 1%, 5%, and 10% gap thresholds')
-
-    for key,stem,caption in (
-        ('training_failed','training_failures','Detected training failures (cumulative); evaluation divergence is reported separately'),
-        ('measured_evaluation_diverged','evaluation_divergence','Evaluation divergence among observed evaluations; independent of training status')):
-        fig,ax = plt.subplots(figsize=(7,4))
-        plotted = False
-        for c,a,m in runs:
-            values = a.get(key)
-            if values is None and key == 'training_failed' and c.name != 'monte_carlo':
-                values = a.get('diverged')
-            if values is None:
-                missing[c.name].append(stem)
-                continue
-            if key == 'measured_evaluation_diverged':
-                observed = a.get('evaluation_observed',np.ones_like(values,dtype=bool))
-                counts = observed.sum(0)
-                rates = np.divide((values&observed).sum(0),counts,out=np.full(len(c.steps),np.nan),where=counts>0)
-                legend = f'{graphs.label(c.name)} (final coverage {counts[-1]}/{c.n_seeds})'
-            else:
-                rates,legend = values.mean(0),graphs.label(c.name)
-            ax.plot(c.steps,rates,color=graphs.color(c.name),label=legend)
-            plotted = True
-        if plotted:
-            ax.set(xlabel='Training environment steps',ylabel='Fraction of seeds',ylim=(-.02,1.02))
-            ax.legend(fontsize=8)
-            save(fig,stem,caption)
-        else:
-            plt.close(fig)
-
-    fig,ax = plt.subplots(figsize=(7,4))
-    plotted = False
-    for c,a,m in runs:
-        if 'batch_elapsed_seconds' not in a:
-            missing[c.name].append('checkpoint_timing')
-            continue
-        ax.plot(a['batch_elapsed_seconds'].mean(0),c.mean(),color=graphs.color(c.name),label=graphs.label(c.name))
-        plotted = True
-    if plotted:
-        ax.set(xlabel='Mean seed-batch elapsed seconds (includes evaluation; excludes queueing)',ylabel='Mean optimality gap')
-        ax.legend(fontsize=8)
-        save(fig,'gap_vs_time','Learning versus measured batch time; not whole-experiment completion time')
-    else:
-        plt.close(fig)
-    timed = [(c,m) for c,_,m in runs if 'wall_seconds' in m]
-    if timed:
-        fig,ax = plt.subplots(figsize=(7,4))
-        ax.barh([graphs.label(c.name) for c,m in timed],[m['wall_seconds'] for c,m in timed],
-                color=[graphs.color(c.name) for c,m in timed])
-        ax.set(xlabel='Total run wall seconds (all batches, initialization, evaluation and scheduling)')
-        save(fig,'run_wall_time','Actual total runtime; interpret with saved hardware and concurrency settings')
-
-    if any(c.unstable is not None for c,_,_ in runs):
-        fig,ax = plt.subplots(figsize=(7,4))
-        graphs.plot_unstable_fraction([c for c,_,_ in runs],ax)
-        save(fig,'instability','Saved policy-instability flags; legacy flags may include training failures')
-
-    costs = [(c,a) for c,a,_ in runs if 'evaluation_cost' in a]
-    if costs:
-        fig,ax = plt.subplots(figsize=(7,4))
-        for c,a in costs:
-            raw = a['evaluation_cost']
-            complete = np.isfinite(raw).all(0)
-            mean = np.full(len(c.steps),np.nan)
-            mean[complete] = raw[:,complete].mean(0)
-            ax.plot(c.steps,mean,color=graphs.color(c.name),label=graphs.label(c.name))
-        ax.axhline(runs[0][2]['J_star'],color='black',ls='--',label='Exact optimum')
-        ax.set(xlabel='Training environment steps',ylabel='Mean raw evaluation cost')
-        ax.legend(fontsize=8)
-        save(fig,'evaluation_cost','Raw mean cost; gaps indicate incomplete or nonfinite evaluations (no seeds discarded)')
-    for c,a,_ in runs:
-        if 'evaluation_cost' not in a:
-            missing[c.name].append('raw_evaluation_cost')
-
-    if any('training_stage_reward' in a for _,a,_ in runs):
-        fig,ax = plt.subplots(figsize=(7,4))
-        graphs.plot_training_rewards(runs,ax)
-        save(fig,'training_reward','Observed training reward per transition; diagnostic, not the common evaluation score')
-
-    for c,a,m in runs:
-        if c.gains is not None and m.get('K_star') is not None:
-            fig,ax = plt.subplots(figsize=(7,4))
-            graphs.plot_gains(c,m['K_star'],ax,optimal=m.get('curvature') is not None)
-            save(fig,f'{c.name}_gains',f'{graphs.label(c.name)}: learned/effective gains and their reference')
-            if m.get('curvature') is not None:
-                fig,ax = plt.subplots(figsize=(7,4))
-                graphs.plot_bias_variance(c,m['K_star'],m['curvature'],ax)
-                save(fig,f'{c.name}_bias_variance',f'{graphs.label(c.name)}: local bias-variance approximation, where supported')
-        if 'final_abs_state' in a:
-            fig,ax = plt.subplots(figsize=(7,4))
-            graphs.plot_seed_metric(c.steps,a['final_abs_state'],c.name,'Terminal state','Absolute final state',ax)
-            save(fig,f'{c.name}_terminal_state',f'{graphs.label(c.name)}: final-state median and interquartile range')
-        if 'trajectory_states' not in a:
-            missing[c.name].append('learned_trajectories')
-            continue
-        available = np.flatnonzero(a['trajectory_checkpoint']>=0)
-        if not len(available):
-            missing[c.name].append('learned_trajectories')
-            continue
-        ordered = available[np.argsort(a['seeds'][available])]
-        chosen = list(dict.fromkeys([int(ordered[0]),int(ordered[np.argmin(c.gaps[ordered,-1])]),
-                                    int(ordered[np.argmax(c.gaps[ordered,-1])])]))
-        summary[c.name]['trajectory_seeds'] = [int(a['seeds'][j]) for j in chosen]
-        for page,start in enumerate(range(0,len(chosen),2),1):
-            selected = chosen[start:start+2]
-            fig,axes = plt.subplots(len(selected),2,figsize=(8,3*len(selected)),squeeze=False)
-            for row,j in enumerate(selected):
-                for ax,data,prefix in ((axes[row,0],a['trajectory_states'][j],'x'),
-                                       (axes[row,1],a['trajectory_actions'][j],'u')):
-                    for k in range(data.shape[-1]):
-                        ax.plot(data[:,k],color=graphs.color(c.name),ls=['-','--',':','-.'][k%4],label=f'{prefix}{k+1}')
-                    ax.set(xlabel='Evaluation time step',title=f'Seed {a["seeds"][j]}; checkpoint {a["trajectory_checkpoint"][j]:,}')
-                    ax.legend(fontsize=8)
-            save(fig,f'{c.name}_trajectories_{page:02d}',
-                 f'{graphs.label(c.name)}: smallest-ID / lowest-gap / highest-gap seeds; latest recorded policy, first planner stream')
     return dict(common_budget=int(budget),success_thresholds=list(SUCCESS_THRESHOLDS),
-                algorithms=summary,unavailable={name:items for name,items in missing.items() if items})
+                algorithms=summary,unavailable={})
 
 
 def problem_report(runs, out, problem_id=None):
@@ -349,31 +226,9 @@ def problem_report(runs, out, problem_id=None):
     fig, ax = plt.subplots(figsize=(9, 4.5))
     _axis(ax, all_gaps, 'Training environment steps')
     limits = ax.get_ylim()
-    selected = {}
-    for c, arrays, _ in runs:
-        index = int(np.argmin(arrays['seeds']))  # deterministic, independent of performance
-        seed = int(arrays['seeds'][index])
-        selected[c.name] = seed
-        ax.plot(c.steps, c.gaps[index], marker='.', color=graphs.color(c.name),
-                label=f'{graphs.label(c.name)} | seed {seed}')
-    ax.legend(fontsize=8)
-    save(fig, 'single_seed', 'One predetermined seed per algorithm')
-
-    for index, (c, _, _) in enumerate(runs):
-        if index % 2 == 0:
-            panels = min(2,len(runs)-index)
-            fig, axes = plt.subplots(panels,1,figsize=(7,3*panels),squeeze=False)
-        ax = axes.flat[index % 2]
-        for gap in c.gaps:
-            ax.plot(c.steps, gap, color=graphs.color(c.name), alpha=.2, lw=.8)
-        ax.plot(c.steps, c.mean(), color=graphs.color(c.name), lw=2.5, label='Mean learning curve')
-        _axis(ax, all_gaps, 'Training environment steps', limits)
-        ax.set_title(f'{graphs.label(c.name)} | {c.n_seeds} seeds; thin: individual runs; thick: mean')
-        if index % 2 == 1 or index == len(runs)-1:
-            stem = 'seeds_and_mean' if len(runs) <= 2 else f'seeds_and_mean_{index//2+1:02d}'
-            save(fig, stem, 'All training seeds and their mean learning curves')
-
-    fig, ax = plt.subplots(figsize=(9, 4.5))
+    plt.close(fig)
+    # The predetermined seed is recorded (report.json), no longer drawn.
+    selected = {c.name: int(np.min(arrays['seeds'])) for c, arrays, _ in runs}
     for c, _, _ in runs:
         ax.fill_between(c.steps, np.clip(c.mean()-c.standard_error(),0,1),
                         np.clip(c.mean()+c.standard_error(),0,1), color=graphs.color(c.name),alpha=.15)
@@ -388,42 +243,20 @@ def problem_report(runs, out, problem_id=None):
     if budget < max(c.steps[0] for c, _, _ in runs):
         raise ValueError('Algorithms have no overlapping training budgets')
     statistics = {}
-    for index, (c, arrays, m) in enumerate(runs):
-        if index % 2 == 0:
-            panels = min(2,len(runs)-index)
-            fig, axes = plt.subplots(panels,1,figsize=(7,3*panels),squeeze=False)
-        ax = axes.flat[index % 2]
+    for c, arrays, m in runs:
         checkpoint = int(np.searchsorted(c.steps, budget, side='right')-1)
-        order = np.argsort(arrays['seeds'])
-        values = c.gaps[order, checkpoint]
-        counts = np.arange(1, c.n_seeds+1)
-        running = np.cumsum(values)/counts
-        # Permutations reuse the same finite sample; they are not additional seeds.
-        rng = np.random.default_rng(0)
-        paths = np.array([np.cumsum(rng.permutation(values))/counts for _ in range(20)])
-        for path in paths:
-            ax.plot(counts, path, color=graphs.color(c.name), alpha=.15, lw=.8)
-        ax.plot(counts, running, marker='.', color=graphs.color(c.name), lw=2)
-        eps = np.array([hoeffding_eps(int(n), .05) for n in counts])
-        lower, upper = np.clip(running-eps,0,1), np.clip(running+eps,0,1)
-        ax.fill_between(counts,lower,upper,color=graphs.color(c.name),alpha=.12,
-                        label='95% pointwise Hoeffding interval')
-        ax.plot(counts,lower,color=graphs.color(c.name),ls=':',lw=.9)
-        ax.plot(counts,upper,color=graphs.color(c.name),ls=':',lw=.9)
-        ax.axhline(values.mean(), color=graphs.color(c.name), ls='--', label='Full-sample mean (not known expectation)')
-        _axis(ax, np.r_[paths.ravel(),lower,upper], 'Number of training seeds included')
-        ax.xaxis.set_major_locator(MaxNLocator(integer=True))
-        ax.set_title(f'{graphs.label(c.name)} | fixed checkpoint: {int(c.steps[checkpoint]):,} steps')
-        ax.legend(fontsize=8)
+        values = c.gaps[np.argsort(arrays['seeds']), checkpoint]
+        running = np.cumsum(values)/np.arange(1, c.n_seeds+1)
+        counts = graphs.band_counts(c.n_seeds)
+        save(graphs.plot_hoeffding_snapshots(c, max_lines=30, counts=counts), f'bands_{c.name}',
+             f'{graphs.label(c.name)}: mean and 95% Hoeffding band from the first '
+             +' / '.join(f'{n:,}' for n in counts)+' seeds (30 seeds drawn faintly)')
         statistics[c.name] = dict(n_seeds=c.n_seeds, single_seed=selected[c.name],
             final_step=int(c.steps[-1]), final_mean_gap=float(c.mean()[-1]),
             final_std_gap=float(c.std()[-1]), final_se_gap=float(c.standard_error()[-1]),
             final_gap_one_fraction=float(np.mean(c.gaps[:, -1] >= 1)),
             averaging_checkpoint=int(c.steps[checkpoint]), running_mean=running.tolist(),
             training_config=m.get('config', {}), seeds=[int(s) for s in arrays['seeds']])
-        if index % 2 == 1 or index == len(runs)-1:
-            stem = 'seed_averaging' if len(runs) <= 2 else f'seed_averaging_{index//2+1:02d}'
-            save(fig, stem, 'Averaging at a fixed training checkpoint')
     diagnostics = benchmark_diagnostics(runs,save,budget)
     report = dict(schema_version=1, problem_id=identity, problem=meta['problem'],
         problem_params=meta.get('problem_params', {}), gamma=meta['gamma'], J_star=meta['J_star'],
@@ -487,8 +320,8 @@ def problem_report(runs, out, problem_id=None):
     latex += [r'\end{tabular}\end{center}']
     for f in figures:
         body += f'<h2>{html.escape(f["caption"])}</h2><img src="{f["stem"]}.png" style="max-width:100%">'
-        latex += [r'\begin{figure}[p]\centering',
-                  r'\includegraphics[width=\textwidth,height=.82\textheight,keepaspectratio]{'+
+        latex += [r'\begin{figure}[!htbp]\centering',
+                  r'\includegraphics[width=\textwidth,height=.9\textheight,keepaspectratio]{'+
                   (out/f'{f["stem"]}.pdf').resolve().as_posix()+'}',
                   r'\caption{'+tex_escape(identity+': '+f['caption'])+'}', r'\end{figure}']
     latex += [r'\clearpage']
@@ -550,8 +383,8 @@ def suite_overview(reports, out):
         latex += [r'\section{Across-problem comparison}',
                   'Each row uses its common recorded training budget. Problems receive equal weight; seeds are not pooled.']
         for f in figures:
-            latex += [r'\begin{figure}[p]\centering',
-                      r'\includegraphics[width=\textwidth,height=.82\textheight,keepaspectratio]{'+
+            latex += [r'\begin{figure}[!htbp]\centering',
+                      r'\includegraphics[width=\textwidth,height=.9\textheight,keepaspectratio]{'+
                       (out/(f['stem']+'.pdf')).resolve().as_posix()+'}',
                       r'\caption{'+tex_escape(f['caption'])+'}',r'\end{figure}']
         latex += [r'\clearpage']
@@ -583,6 +416,8 @@ def suite_report(root, out=None, grouped=False, algorithms=None):
                                   if get_algorithm(name).variant == variant or name == 'monte_carlo'])
                       for variant in ('lg', 'nn')
                       if any(get_algorithm(name).variant == variant for name in manifest['algorithms'])] + groups
+            if any(len(selected) == len(runs) for group, selected in groups[:-1]):
+                groups = groups[:-1]  # 'all' would repeat a variant group exactly
         for group, selected in groups:
             identity = f"{case['id']}/{group}" if grouped else case['id']
             reports.append(problem_report(selected, out/identity, identity))
@@ -593,7 +428,7 @@ def suite_report(root, out=None, grouped=False, algorithms=None):
         ''.join(f'<li><a href="{html.escape(r["problem_id"])}/index.html">{html.escape(r["problem_id"])}'
                 f' ({html.escape(r["problem"])})</a></li>' for r in reports)+'</ul>')
     (out/'benchmark.tex').write_text('\n'.join([
-        r'\documentclass{article}\usepackage[margin=1in]{geometry}\usepackage{graphicx}\usepackage{amsmath}\usepackage{amssymb}\usepackage{xcolor}',
+        r'\documentclass{article}\usepackage[landscape,margin=.5in]{geometry}\usepackage{float}\usepackage[font=small,skip=3pt]{caption}\renewcommand{\topfraction}{.95}\renewcommand{\textfraction}{.05}\renewcommand{\floatpagefraction}{.7}\makeatletter\setlength{\@fptop}{0pt}\setlength{\@fpbot}{0pt plus 1fil}\makeatother\usepackage{graphicx}\usepackage{amsmath}\usepackage{amssymb}\usepackage{xcolor}',
         r'\usepackage[colorlinks=true]{hyperref}\usepackage{bookmark}\begin{document}',
         r'\tableofcontents\clearpage']+
         ([r'\input{'+(out/'overview.tex').resolve().as_posix()+'}'] if overview else [])+
@@ -636,8 +471,8 @@ def seed_report(root, out, algorithms=None, delta=.05):
         for ext in ('png', 'pdf'):
             fig.savefig(out/f'{stem}.{ext}', bbox_inches='tight', dpi=150)
         plt.close(fig)
-        return [r'\begin{figure}[p]\centering',
-                r'\includegraphics[width=\textwidth,height=.82\textheight,keepaspectratio]{'+
+        return [r'\begin{figure}[!htbp]\centering',
+                r'\includegraphics[width=\textwidth,height=.9\textheight,keepaspectratio]{'+
                 (out/f'{stem}.pdf').resolve().as_posix()+'}',
                 r'\caption{'+tex_escape(f'{TRACE_PROBLEM}: {caption}')+'}', r'\end{figure}']
 
@@ -697,6 +532,10 @@ def seed_report(root, out, algorithms=None, delta=.05):
         fig, ax = plt.subplots(figsize=(9, 4.8))
         graphs.plot_group_means(curves, ax, delta=delta)
         latex += figure(fig, 'group_means_all', 'every algorithm\'s disjoint-group means on one axis')
+    fig, ax = plt.subplots(figsize=(9, 4.8))
+    graphs.plot_group_deviation(curves, ax, delta=delta)
+    latex += figure(fig, 'group_deviation', 'distance of each disjoint-group mean from the all-seed mean, '
+                    'log-log, under the Hoeffding line of slope -1/2')
     latex += [r'\clearpage']
     (out/'report.tex').write_text('\n'.join(latex))
     return out/'report.tex'
@@ -726,7 +565,7 @@ def comparison_report(roots, out, algorithms=None):
                 sections.append(r'\input{'+seeds.resolve().as_posix()+'}')
                 links.append('<li><a href="seeds">many seeds on '+html.escape(TRACE_PROBLEM)+'</a></li>')
     (out/'benchmark.tex').write_text('\n'.join([
-        r'\documentclass{article}\usepackage[margin=1in]{geometry}\usepackage{graphicx}\usepackage{amsmath}\usepackage{amssymb}\usepackage{xcolor}',
+        r'\documentclass{article}\usepackage[landscape,margin=.5in]{geometry}\usepackage{float}\usepackage[font=small,skip=3pt]{caption}\renewcommand{\topfraction}{.95}\renewcommand{\textfraction}{.05}\renewcommand{\floatpagefraction}{.7}\makeatletter\setlength{\@fptop}{0pt}\setlength{\@fpbot}{0pt plus 1fil}\makeatother\usepackage{graphicx}\usepackage{amsmath}\usepackage{amssymb}\usepackage{xcolor}',
         r'\usepackage[colorlinks=true]{hyperref}\usepackage{bookmark}\begin{document}',
         r'\tableofcontents\clearpage', *sections, r'\end{document}']))
     (out/'index.html').write_text('<!doctype html><meta charset="utf-8"><h1>Algorithm comparisons</h1><ul>'

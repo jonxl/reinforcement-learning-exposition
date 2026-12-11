@@ -385,9 +385,48 @@ def plot_training_rewards(runs, ax=None):
 # -- many seeds on one problem: traces and the Hoeffding argument ---------------------------------
 
 
+def _zoom_log(ax, values) -> None:
+    """Fit a log gap axis to the data (down to the lowest drawn gap, up to 1): a band whose lower edge
+    is 0 runs off the bottom, and its upper edge, which carries the 1/sqrt(N) narrowing, stays readable."""
+    v = np.asarray(values, dtype=float)
+    v = v[np.isfinite(v) & (v > GAP_FLOOR)]
+    if v.size:
+        ax.set_ylim(10 ** np.floor(np.log10(v.min())), 1.5)
+
+
 def _seed_colors(name: str) -> list[str]:
     """Distinct colours for individual seeds, leaving out the algorithm's own (used for its mean)."""
     return [c for c in SLOTS if c != color(name)]
+
+
+def _optimal_path(problem, n_steps: int) -> np.ndarray:
+    """The exact optimal closed-loop path from x0: (n_steps + 1, n_state)."""
+    path = [np.asarray(problem.x0, dtype=float)]
+    for _ in range(n_steps):
+        x = path[-1][None]
+        path.append(problem.dynamics(x, problem.optimal_policy(x))[0])
+    return np.asarray(path)
+
+
+def _value_contours(ax, problem, lim: float) -> None:
+    grid = np.linspace(-lim, lim, 81)
+    xx, yy = np.meshgrid(grid, grid)
+    value = problem.value(np.column_stack((xx.ravel(), yy.ravel()))).reshape(xx.shape)
+    ax.contour(xx, yy, value, levels=12, colors=MUTED, linewidths=.6)
+
+
+def plot_optimal_path(problem, ax=None, n_steps: int = 40):
+    """The exact value contours and the exact optimal path from x0, with nothing learned on top."""
+    ax = _ax(ax)
+    optimal = _optimal_path(problem, n_steps)
+    lim = 1.15 * float(np.abs(optimal).max())
+    _value_contours(ax, problem, lim)
+    ax.plot(optimal[:, 0], optimal[:, 1], "--", color=INK, lw=1.2, marker="o", ms=2.5, label="exact optimal path")
+    ax.scatter(*problem.x0, color=INK, marker="s", s=20, zorder=6, label="initial state x0")
+    ax.set(xlim=(-lim, lim), ylim=(-lim, lim), xlabel="x1", ylabel="x2", aspect="equal")
+    ax.set_title("Exact optimum: value contours and optimal path", loc="left")
+    ax.legend(loc="upper center", bbox_to_anchor=(.5, -.15), ncol=2)
+    return ax
 
 
 def plot_traces(problem, curve, paths, shown):
@@ -398,17 +437,10 @@ def plot_traces(problem, curve, paths, shown):
     ``paths``: (seeds, checkpoints, steps + 1, 2) as recorded with --traces.
     """
     steps = curve.steps
-    optimal = [np.asarray(problem.x0, dtype=float)]
-    for _ in range(paths.shape[2] - 1):
-        x = optimal[-1][None]
-        optimal.append(problem.dynamics(x, problem.optimal_policy(x))[0])
-    optimal = np.asarray(optimal)
+    optimal = _optimal_path(problem, paths.shape[2] - 1)
     drawn = np.abs(paths[np.asarray(shown)])
     reach = max(float(np.abs(optimal).max()), float(np.nanmax(drawn)) if np.isfinite(drawn).any() else 0.)
     lim = min(1.15 * reach, 4.0)  # zoom to the paths; divergent seeds leave the frame
-    grid = np.linspace(-lim, lim, 81)
-    xx, yy = np.meshgrid(grid, grid)
-    value = problem.value(np.column_stack((xx.ravel(), yy.ravel()))).reshape(xx.shape)
     cols = min(4, len(shown))
     rows = -(-len(shown) // cols)
     fig, axes = plt.subplots(2 * rows, cols, figsize=(3.4 * cols + 1, 5.8 * rows), squeeze=False,
@@ -417,7 +449,7 @@ def plot_traces(problem, curve, paths, shown):
     norm = plt.Normalize(steps[0], steps[-1])
     for k, seed in enumerate(shown):
         ax, cx = axes[2 * (k // cols), k % cols], axes[2 * (k // cols) + 1, k % cols]
-        ax.contour(xx, yy, value, levels=12, colors=MUTED, linewidths=.6)
+        _value_contours(ax, problem, lim)
         for j in range(paths.shape[1]):
             ax.plot(paths[seed, j, :, 0], paths[seed, j, :, 1], color=cmap(norm(steps[j])), lw=1, zorder=3)
         ax.plot(optimal[:, 0], optimal[:, 1], "--", color=INK, lw=1, zorder=2, label="exact optimal path (under the learned paths)")
@@ -428,6 +460,7 @@ def plot_traces(problem, curve, paths, shown):
         cx.plot(steps, gaps, color=MUTED, lw=1, zorder=1)
         cx.scatter(steps, gaps, c=steps, cmap=cmap, norm=norm, s=10, zorder=2)
         _gap_axis(cx)
+        _zoom_log(cx, curve.gaps[seed])
         _steps_axis(cx)
         cx.set_ylabel("gap (log)" if k % cols == 0 else "")
     for k in range(len(shown), rows * cols):
@@ -455,6 +488,8 @@ def plot_hoeffding_seeds(curve, shown, ax=None, delta=0.05):
     ax.fill_between(curve.steps, values(lo), values(hi), color=col, alpha=.18, lw=0,
                     label=f"{100 * (1 - delta):g}% Hoeffding band (±{eps:.3f}, all checkpoints at once)")
     ax.plot(curve.steps, values(curve.mean()), color=col, lw=2.4, label=f"mean gap over {curve.n_seeds} seeds")
+    if not linear:
+        _zoom_log(ax, curve.gaps[np.asarray(shown)])
     _finish(ax, [curve], f"Mean gap and Hoeffding band: {label(curve.name)}",
             "the band is about the mean; single seeds may lie outside it",
             ylabel=f"gap  g = 1 − J*/J  ({'linear' if linear else 'log'} scale)", legend_below=True)
@@ -470,23 +505,34 @@ def snapshot_counts(n_seeds: int) -> list[int]:
     return counts + [n_seeds]
 
 
-def plot_hoeffding_snapshots(curve, delta=0.05, max_lines=100):
-    """The mean and its simultaneous Hoeffding band from the first N seeds, for growing N."""
-    counts = snapshot_counts(curve.n_seeds)
-    fig, axes = plt.subplots(1, len(counts), figsize=(3.6 * len(counts), 3.6), sharey=True, squeeze=False)
+def band_counts(n_seeds: int, wanted=(100, 1000)) -> list[int]:
+    """Seed counts for the side-by-side band comparison: the wanted counts below the total, then the total."""
+    return [n for n in wanted if n < n_seeds] + [n_seeds]
+
+
+def plot_hoeffding_snapshots(curve, delta=0.05, max_lines=100, counts=None):
+    """The mean and its simultaneous Hoeffding band from the first N seeds, one panel per N
+    (default: 8, 32, 128, ... and all)."""
+    counts = counts or snapshot_counts(curve.n_seeds)
+    size = (12, 6) if len(counts) <= 3 else (3.6 * len(counts), 3.6)  # a few counts: large panels
+    fig, axes = plt.subplots(1, len(counts), figsize=size, sharey=True, squeeze=False)
     col = color(curve.name)
     for ax, m in zip(axes[0], counts):
         part = lc.LearningCurves(curve.steps, curve.gaps[:m], name=curve.name)
         linear = _individual_gap_axis(ax, part)
         values = np.asarray if linear else _on_gap_axis
         for row in part.gaps[:max_lines]:
-            ax.plot(part.steps, values(row), color=MUTED, alpha=.15, lw=.6)
+            ax.plot(part.steps, values(row), color=MUTED, alpha=.12, lw=.5, zorder=1)
         lo, hi = part.hoeffding_band(delta)
-        ax.fill_between(part.steps, values(lo), values(hi), color=col, alpha=.2, lw=0)
-        ax.plot(part.steps, values(part.mean()), color=col, lw=2.2)
+        ax.fill_between(part.steps, values(lo), values(hi), color=col, alpha=.3, lw=0, zorder=2)
+        ax.plot(part.steps, values(hi), color=col, lw=.8, zorder=2)  # band edges stay visible over the seeds
+        ax.plot(part.steps, values(lo), color=col, lw=.8, zorder=2)
+        ax.plot(part.steps, values(part.mean()), color=col, lw=2.2, zorder=3)
         eps = lc.hoeffding_eps(m, delta, len(part.steps))
         ax.set_title(f"first {m} seeds: ε = ±{eps:.3f}", loc="left")
         _steps_axis(ax)
+    if not _individual_gap_axis(axes[0, 0], curve):  # sharey: one zoom for every panel
+        _zoom_log(axes[0, 0], curve.gaps[:max_lines])
     axes[0, 0].set_ylabel("gap  g = 1 − J*/J")
     handles = [matplotlib.lines.Line2D([], [], color=col, lw=2.2),
                matplotlib.patches.Patch(color=col, alpha=.2),
@@ -522,6 +568,35 @@ def plot_group_means(curves, ax=None, checkpoint=-1, delta=0.05):
     _finish(ax, curves, f"Group means against seeds per group{name}",
             f"step {_steps_label(curves[0].steps[checkpoint])}; disjoint groups, so every dot is an independent estimate",
             xlabel="seeds per group N (log scale)", ylabel="mean gap of the group", legend_below=True)
+    return ax
+
+
+def plot_group_deviation(curves, ax=None, checkpoint=-1, delta=0.05):
+    """How far each disjoint group's mean lands from the all-seed mean, against N, on log-log axes.
+
+    The Hoeffding eps(N) is the straight line of slope -1/2; the dots are the observed distances.
+    Groups exactly on the all-seed mean are drawn on the bottom edge."""
+    ax = _ax(ax)
+    floor = 1e-6
+    for i, c in enumerate(curves):
+        col = color(c.name)
+        g = c.gaps[:, checkpoint]
+        full = float(g.mean())
+        sizes = [2**k for k in range(int(np.log2(len(g))))]  # leave out N = all seeds: distance 0
+        for N in sizes:
+            means = g[:(len(g) // N) * N].reshape(-1, N).mean(axis=1)
+            ax.scatter(np.full(len(means), N * 1.12**i), np.maximum(np.abs(means - full), floor), s=9, color=col,
+                       alpha=.45, lw=0, zorder=3,
+                       label=f"{label(c.name)}: |group mean − all-seed mean|" if N == 1 else None)
+    n = np.logspace(0, np.log10(max(len(c.gaps) for c in curves)), 200)
+    ax.plot(n, [lc.hoeffding_eps(k, delta) for k in n], color=INK, lw=1.4,
+            label=f"{100 * (1 - delta):g}% Hoeffding ε(N), slope −1/2")
+    ax.set_xscale("log")
+    ax.set_yscale("log")
+    _zoom_log(ax, [y for col in ax.collections for y in col.get_offsets()[:, 1]])
+    _finish(ax, curves, "Distance of a group mean from the all-seed mean",
+            f"step {_steps_label(curves[0].steps[checkpoint])}; disjoint groups of N seeds",
+            xlabel="seeds per group N (log scale)", ylabel="distance (log scale)", legend_below=True)
     return ax
 
 
