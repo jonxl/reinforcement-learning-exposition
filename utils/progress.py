@@ -215,6 +215,8 @@ class ComparisonProgress:
         with self.lock:
             self.running.pop(token, None)
 
+    snapshot = False  # inspect: counts read from disk by another process; nothing here runs or queues
+
     def render(self):
         with self.lock:
             algorithms = list(dict.fromkeys(row['algo'] for row in self.rows.values()))
@@ -222,10 +224,12 @@ class ComparisonProgress:
             structured = [algo for algo in algorithms if algo.endswith('-lg')]
             algorithms = [algo for algo in algorithms if algo not in structured]
             title = 'Comparison paused — completed batches are saved' if self.interrupted else 'Comparison progress'
-            table = Table(title=title, caption=(
-                f'Saved/total per algorithm. Running N = N active seeds, not yet saved. '
-                f'Maxima: {self.workers_per_gpu} GPU batches/device; {self.cpu_workers} CPU batches. '
-                f'RAM/GPU wait = insufficient memory after reserves.'))
+            caption = ('Saved/total per algorithm, read from disk. Batches still training are not counted '
+                       'until they finish; see the run\'s log for live status.' if self.snapshot else
+                       f'Saved/total per algorithm. Running N = N active seeds, not yet saved. '
+                       f'Maxima: {self.workers_per_gpu} GPU batches/device; {self.cpu_workers} CPU batches. '
+                       f'RAM/GPU wait = insufficient memory after reserves.')
+            table = Table(title='Saved seeds' if self.snapshot else title, caption=caption)
             table.add_column('Problem', no_wrap=True)
             names = {'monte_carlo':'MC', 'td-mpc2-lg':'MPC2-LG', 'td-mpc2-nn':'MPC2-NN'}
             for algo in algorithms:
@@ -243,6 +247,8 @@ class ComparisonProgress:
                         detail, style = 'checking', 'dim'
                     elif row['saved'] == row['total']:
                         detail, style = 'done', 'green'
+                    elif self.snapshot:
+                        detail, style = ('partly saved', '#7aa2c8') if row['saved'] else ('not started', '#8b949e')
                     elif self.interrupted:
                         detail, style = 'paused', 'yellow'
                     elif active:
@@ -263,6 +269,7 @@ class ComparisonProgress:
                     label = f"{row['problem']}: {row['algo']}"
                     active = sum(a[1] for a in self.running.values() if a[0] == label)
                     state = ('checking' if not row['checked'] else 'saved' if row['saved'] == row['total']
+                             else ('partly saved' if row['saved'] else 'not started') if self.snapshot
                              else 'paused' if self.interrupted else f'running {active}' if active else 'queued')
                     notes.append(f"{row['algo']} {row['saved']}/{row['total']} {state}")
             return Group(Text('LQR structured: ' + '; '.join(notes)) if notes else Text(''), table,

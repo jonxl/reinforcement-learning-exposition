@@ -50,6 +50,7 @@ def show_saved_progress(root, workers_per_gpu=2, cpu_workers=4):
     jobs = [dict(out_dir=Path(root)/row['group']/row['problem_id']/row['algorithm'],
                  algo_name=row['algorithm'],n_seeds=row['total_seeds']) for row in rows]
     display = ComparisonProgress(jobs,workers_per_gpu,cpu_workers)
+    display.snapshot = True
     for row in rows:
         display.restored(f"{row['problem_id']}: {row['algorithm']}",row['saved_seeds'])
     display.console.print(display.render())
