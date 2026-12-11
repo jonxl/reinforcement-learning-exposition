@@ -382,6 +382,149 @@ def plot_training_rewards(runs, ax=None):
     return ax
 
 
+# -- many seeds on one problem: traces and the Hoeffding argument ---------------------------------
+
+
+def _seed_colors(name: str) -> list[str]:
+    """Distinct colours for individual seeds, leaving out the algorithm's own (used for its mean)."""
+    return [c for c in SLOTS if c != color(name)]
+
+
+def plot_traces(problem, curve, paths, shown):
+    """Greedy closed-loop paths from x0 for a few seeds: one column per seed, coloured by checkpoint.
+
+    Top: the seed's path at every checkpoint over the exact value contours, with the exact optimal
+    path; below: the same seed's gap at those checkpoints, in the same colours.
+    ``paths``: (seeds, checkpoints, steps + 1, 2) as recorded with --traces.
+    """
+    steps = curve.steps
+    optimal = [np.asarray(problem.x0, dtype=float)]
+    for _ in range(paths.shape[2] - 1):
+        x = optimal[-1][None]
+        optimal.append(problem.dynamics(x, problem.optimal_policy(x))[0])
+    optimal = np.asarray(optimal)
+    drawn = np.abs(paths[np.asarray(shown)])
+    reach = max(float(np.abs(optimal).max()), float(np.nanmax(drawn)) if np.isfinite(drawn).any() else 0.)
+    lim = min(1.15 * reach, 4.0)  # zoom to the paths; divergent seeds leave the frame
+    grid = np.linspace(-lim, lim, 81)
+    xx, yy = np.meshgrid(grid, grid)
+    value = problem.value(np.column_stack((xx.ravel(), yy.ravel()))).reshape(xx.shape)
+    cols = min(4, len(shown))
+    rows = -(-len(shown) // cols)
+    fig, axes = plt.subplots(2 * rows, cols, figsize=(3.4 * cols + 1, 5.8 * rows), squeeze=False,
+                             gridspec_kw=dict(height_ratios=[3, 1.5] * rows, hspace=.6, wspace=.3))
+    cmap = plt.get_cmap("viridis")
+    norm = plt.Normalize(steps[0], steps[-1])
+    for k, seed in enumerate(shown):
+        ax, cx = axes[2 * (k // cols), k % cols], axes[2 * (k // cols) + 1, k % cols]
+        ax.contour(xx, yy, value, levels=12, colors=MUTED, linewidths=.6)
+        for j in range(paths.shape[1]):
+            ax.plot(paths[seed, j, :, 0], paths[seed, j, :, 1], color=cmap(norm(steps[j])), lw=1, zorder=3)
+        ax.plot(optimal[:, 0], optimal[:, 1], "--", color=INK, lw=1, zorder=2, label="exact optimal path (under the learned paths)")
+        ax.scatter(*problem.x0, color=INK, marker="s", s=15, zorder=6, label="initial state x0")
+        ax.set(xlim=(-lim, lim), ylim=(-lim, lim), xlabel="x1", ylabel="x2" if k % cols == 0 else None)
+        ax.set_title(f"seed {seed}", loc="left")
+        gaps = _on_gap_axis(curve.gaps[seed])
+        cx.plot(steps, gaps, color=MUTED, lw=1, zorder=1)
+        cx.scatter(steps, gaps, c=steps, cmap=cmap, norm=norm, s=10, zorder=2)
+        _gap_axis(cx)
+        _steps_axis(cx)
+        cx.set_ylabel("gap (log)" if k % cols == 0 else "")
+    for k in range(len(shown), rows * cols):
+        axes[2 * (k // cols), k % cols].set_visible(False)
+        axes[2 * (k // cols) + 1, k % cols].set_visible(False)
+    handles, labels = axes[0, 0].get_legend_handles_labels()
+    fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap=cmap), ax=axes, shrink=.6,
+                 label="training steps (colour of each checkpoint)")
+    fig.legend(handles, labels, loc="upper center", bbox_to_anchor=(.45, .06), ncol=2)
+    return fig
+
+
+def plot_hoeffding_seeds(curve, shown, ax=None, delta=0.05):
+    """One algorithm: mean gap with its simultaneous Hoeffding band, and a few seeds in their own colours."""
+    ax = _ax(ax)
+    linear = _individual_gap_axis(ax, curve)
+    values = np.asarray if linear else _on_gap_axis
+    palette = _seed_colors(curve.name)
+    for k, seed in enumerate(shown):
+        ax.plot(curve.steps, values(curve.gaps[seed]), color=palette[k % len(palette)], lw=.9, alpha=.85,
+                label=f"{len(shown)} sampled seeds (one colour each)" if k == 0 else None)
+    col = color(curve.name)
+    lo, hi = curve.hoeffding_band(delta)
+    eps = lc.hoeffding_eps(curve.n_seeds, delta, len(curve.steps))
+    ax.fill_between(curve.steps, values(lo), values(hi), color=col, alpha=.18, lw=0,
+                    label=f"{100 * (1 - delta):g}% Hoeffding band (±{eps:.3f}, all checkpoints at once)")
+    ax.plot(curve.steps, values(curve.mean()), color=col, lw=2.4, label=f"mean gap over {curve.n_seeds} seeds")
+    _finish(ax, [curve], f"Mean gap and Hoeffding band: {label(curve.name)}",
+            "the band is about the mean; single seeds may lie outside it",
+            ylabel=f"gap  g = 1 − J*/J  ({'linear' if linear else 'log'} scale)", legend_below=True)
+    return ax
+
+
+def snapshot_counts(n_seeds: int) -> list[int]:
+    """Seed counts for the snapshots: 8, 32, 128, ... below the total, then the total."""
+    counts, n = [], 8
+    while n < n_seeds:
+        counts.append(n)
+        n *= 4
+    return counts + [n_seeds]
+
+
+def plot_hoeffding_snapshots(curve, delta=0.05, max_lines=100):
+    """The mean and its simultaneous Hoeffding band from the first N seeds, for growing N."""
+    counts = snapshot_counts(curve.n_seeds)
+    fig, axes = plt.subplots(1, len(counts), figsize=(3.6 * len(counts), 3.6), sharey=True, squeeze=False)
+    col = color(curve.name)
+    for ax, m in zip(axes[0], counts):
+        part = lc.LearningCurves(curve.steps, curve.gaps[:m], name=curve.name)
+        linear = _individual_gap_axis(ax, part)
+        values = np.asarray if linear else _on_gap_axis
+        for row in part.gaps[:max_lines]:
+            ax.plot(part.steps, values(row), color=MUTED, alpha=.15, lw=.6)
+        lo, hi = part.hoeffding_band(delta)
+        ax.fill_between(part.steps, values(lo), values(hi), color=col, alpha=.2, lw=0)
+        ax.plot(part.steps, values(part.mean()), color=col, lw=2.2)
+        eps = lc.hoeffding_eps(m, delta, len(part.steps))
+        ax.set_title(f"first {m} seeds: ε = ±{eps:.3f}", loc="left")
+        _steps_axis(ax)
+    axes[0, 0].set_ylabel("gap  g = 1 − J*/J")
+    handles = [matplotlib.lines.Line2D([], [], color=col, lw=2.2),
+               matplotlib.patches.Patch(color=col, alpha=.2),
+               matplotlib.lines.Line2D([], [], color=MUTED, alpha=.5, lw=1)]
+    fig.legend(handles, ["mean gap of the first N seeds",
+                         f"{100 * (1 - delta):g}% Hoeffding band, simultaneous over checkpoints",
+                         f"individual seeds (at most {max_lines} drawn)"],
+               loc="upper center", bbox_to_anchor=(.5, 0), ncol=3)
+    fig.tight_layout()
+    return fig
+
+
+def plot_group_means(curves, ax=None, checkpoint=-1, delta=0.05):
+    """Means of disjoint groups of N seeds against N, inside the all-seed mean ± Hoeffding eps(N)."""
+    ax = _ax(ax)
+    for i, c in enumerate(curves):
+        col = color(c.name)
+        g = c.gaps[:, checkpoint]
+        full = float(g.mean())
+        sizes = [2**k for k in range(int(np.log2(len(g))) + 1)]
+        for N in sizes:
+            means = g[:(len(g) // N) * N].reshape(-1, N).mean(axis=1)
+            ax.scatter(np.full(len(means), N * 1.12**i), means, s=9, color=col, alpha=.45, lw=0, zorder=3,
+                       label=f"{label(c.name)}: mean of one group of N seeds" if N == 1 else None)
+        n = np.logspace(0, np.log10(len(g)), 200)
+        eps = np.array([lc.hoeffding_eps(k, delta) for k in n])
+        ax.fill_between(n, np.clip(full - eps, 0, 1), np.clip(full + eps, 0, 1), color=col, alpha=.12, lw=0,
+                        label=f"{label(c.name)}: all-seed mean ± {100 * (1 - delta):g}% Hoeffding ε(N)")
+        ax.axhline(full, color=col, ls="--", lw=1.2, label=f"{label(c.name)}: mean of all {len(g)} seeds = {full:.4f}")
+    ax.set_xscale("log")
+    ax.set_ylim(-.02, 1.02)
+    name = "" if len(curves) >= 2 else f": {label(curves[0].name)}"
+    _finish(ax, curves, f"Group means against seeds per group{name}",
+            f"step {_steps_label(curves[0].steps[checkpoint])}; disjoint groups, so every dot is an independent estimate",
+            xlabel="seeds per group N (log scale)", ylabel="mean gap of the group", legend_below=True)
+    return ax
+
+
 # -- the full report ------------------------------------------------------------------------------
 
 

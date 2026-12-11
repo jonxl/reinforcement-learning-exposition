@@ -163,10 +163,12 @@ def saved_ppo_config(root):
 
 
 def run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_workers,
-                            algorithms=None, groups=None, saved_config=False, grow=False, max_seeds=None):
+                            algorithms=None, groups=None, saved_config=False, grow=False, max_seeds=None,
+                            traces=False):
     """Run the selected problems one algorithm at a time, preserving saved suite manifests.
     grow: before an algorithm starts, raise its seeds per problem from the manifest's minimum to as
-    many as fill the GPU (at most max_seeds), the same for every problem, and record the count."""
+    many as fill the GPU (at most max_seeds), the same for every problem, and record the count.
+    traces: every algorithm also keeps its greedy path at each checkpoint on benchmarks.TRACE_PROBLEM."""
     selected_groups = tuple(groups) if groups is not None else ('lqr', 'nlqr')
     suites = [root/group for group in selected_groups]
     queues = [suite_jobs(path,device,seed_batch_size,algorithms) for path in suites]
@@ -179,6 +181,9 @@ def run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_
             if config['total_steps'] != job['overrides']['total_steps']:
                 raise ValueError('Saved PPO budget does not match the comparison')
             job['overrides'] = dict(config)
+    for job in jobs:  # After --saved-config, which would otherwise drop the flag.
+        job['overrides'] = dict(job['overrides'],
+                                trace_paths=traces and job['out_dir'].parent.name == benchmarks.TRACE_PROBLEM)
     problem_count = len({job['out_dir'].parent for job in jobs})
     batches = ('batch sizes chosen by throughput probe' if seed_batch_size == 'auto'
                else f'{seed_batch_size} seeds per batch')
@@ -216,11 +221,13 @@ def run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_
 
 def comparison(root, *, resume=False, device='auto', seed_batch_size='auto',
                workers_per_gpu=10, cpu_workers=4, algorithms=None, groups=None, saved_config=False,
-               seeds=None, steps=None, max_seeds=None):
+               seeds=None, steps=None, max_seeds=None, traces=False):
     """Start or resume selected algorithms/problem groups in a comparison.
     seeds/steps: minimum seeds per problem and algorithm, steps per seed (default 256, 1M);
     max_seeds: ceiling when the GPU could fill more (None: none). Each algorithm trains as many
-    seeds per problem as fill the GPU within those bounds; resume reuses the saved values."""
+    seeds per problem as fill the GPU within those bounds; resume reuses the saved values.
+    traces: also record every algorithm's greedy path at each checkpoint on one NLQR problem
+    (benchmarks.TRACE_PROBLEM) for the report's traces section; saved, so resume keeps it."""
     _check_batch_size(seed_batch_size)
     if min(workers_per_gpu, cpu_workers) < 1:
         raise ValueError('Worker limits must be positive')
@@ -264,12 +271,16 @@ def comparison(root, *, resume=False, device='auto', seed_batch_size='auto',
     seeds = saved_seeds if resume else (seeds or 256)
     steps = saved_steps if resume else (steps or 1_000_000)
     max_seeds = saved_max if resume else max_seeds
+    saved_traces = saved_selection.get('traces', False)
+    if resume and traces and not saved_traces:
+        raise ValueError('This comparison was started without --traces; its saved batches have no paths')
+    traces = saved_traces if resume else traces
     if max_seeds is not None and max_seeds < seeds:
         raise ValueError('max_seeds must be at least seeds')
     if not resume:
         rollouts.atomic_write(root/'comparison.json', lambda stream: stream.write(
             json.dumps(dict(schema=1, seeds=seeds, steps_per_seed=steps, max_seeds=max_seeds,
-                            groups=list(selected_groups), algorithms=algorithms)).encode()))
+                            groups=list(selected_groups), algorithms=algorithms, traces=traces)).encode()))
     with (root/'.continuation.lock').open('w') as lock:
         lock_exclusive(lock)
         controls = dict(seeds=seeds, steps=steps, checkpoints=100, master_seed=0)
@@ -301,4 +312,4 @@ def comparison(root, *, resume=False, device='auto', seed_batch_size='auto',
             staging.rename(target)
         run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_workers,
                                 algorithms=algorithms, groups=groups, saved_config=saved_config,
-                                grow=True, max_seeds=max_seeds)
+                                grow=True, max_seeds=max_seeds, traces=traces)

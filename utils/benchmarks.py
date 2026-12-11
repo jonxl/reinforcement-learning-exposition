@@ -610,6 +610,98 @@ def suite_report(root, out=None, grouped=False, algorithms=None):
     return out
 
 
+TRACE_PROBLEM = 'nlqr_00'  # the NLQR problem with --traces paths and the many-seeds report part
+TRACE_SEEDS = 8  # seeds drawn for the traces and the sampled-seed lines
+
+
+def seed_report(root, out, algorithms=None, delta=.05):
+    """Many seeds on TRACE_PROBLEM: traces (if recorded with --traces), each algorithm's Hoeffding band,
+    and the mean against the number of seeds. Writes out/report.tex; returns its path, or None."""
+    root, out = Path(root), Path(out)
+    manifest = json.loads((root/'problems.json').read_text())
+    names = list(canonical_algorithms(algorithms)) if algorithms is not None else manifest['algorithms']
+    runs = []
+    for name in names:
+        if (root/TRACE_PROBLEM/name/'meta.json').exists():
+            arrays, meta = rollouts.load(root/TRACE_PROBLEM/name)
+            runs.append((rollouts.to_curves(arrays, meta), arrays.get('paths'), meta))
+    if not runs:
+        return None
+    out.mkdir(parents=True, exist_ok=True)
+    graphs.apply_style()
+    pct = f'{100*(1-delta):g}'
+    sampled = lambda c: np.sort(np.random.default_rng(0).choice(c.n_seeds, min(TRACE_SEEDS, c.n_seeds), replace=False))
+
+    def figure(fig, stem, caption):
+        for ext in ('png', 'pdf'):
+            fig.savefig(out/f'{stem}.{ext}', bbox_inches='tight', dpi=150)
+        plt.close(fig)
+        return [r'\begin{figure}[p]\centering',
+                r'\includegraphics[width=\textwidth,height=.82\textheight,keepaspectratio]{'+
+                (out/f'{stem}.pdf').resolve().as_posix()+'}',
+                r'\caption{'+tex_escape(f'{TRACE_PROBLEM}: {caption}')+'}', r'\end{figure}']
+
+    latex = [r'\part{Many seeds on '+tex_escape(TRACE_PROBLEM)+'}']
+    traced = [(c, paths, meta) for c, paths, meta in runs if paths is not None]
+    if traced:
+        latex += [r'\section{Traces}',
+                  'Each column is one random seed. Top: the greedy policy\'s closed-loop path from $x_0$ at every '
+                  'checkpoint, coloured by training step, over the exact value contours; black: the exact optimal '
+                  'path. Below: the same seed\'s gap at those checkpoints, in the same colours.']
+        for c, paths, meta in traced:
+            fig = graphs.plot_traces(rollouts.problem_of(meta), c, paths, sampled(c))
+            latex += figure(fig, f'traces_{c.name}', f'{graphs.label(c.name)}: greedy paths of '
+                            f'{min(TRACE_SEEDS, c.n_seeds)} random seeds of {c.n_seeds}')
+        latex += [r'\clearpage']
+    curves = [c for c, _, _ in runs]
+    latex += [r'\section{Hoeffding bands}',
+              rf'With $N$ independent seeds and gaps in $[0,1]$, the true expected gap lies within '
+              rf'$\varepsilon=\sqrt{{\ln(2n/\delta)/(2N)}}$ of the mean at all $n$ checkpoints at once, '
+              rf'with probability at least $1-\delta$ (here {pct}\%). The band is about the mean, not about single seeds.']
+    for c in curves:
+        fig, ax = plt.subplots(figsize=(9, 4.8))
+        graphs.plot_hoeffding_seeds(c, sampled(c), ax, delta)
+        latex += figure(fig, f'hoeffding_{c.name}', f'{graphs.label(c.name)}: mean gap over {c.n_seeds} seeds, '
+                        f'{pct}% Hoeffding band and {min(TRACE_SEEDS, c.n_seeds)} sampled seeds')
+    if len(curves) > 1:
+        fig, ax = plt.subplots(figsize=(9, 4.8))
+        graphs.plot_learning_curves(curves, ax, delta)
+        latex += figure(fig, 'hoeffding_all', f'every algorithm\'s mean gap with its {pct}% Hoeffding band')
+    latex += [r'\clearpage', r'\section{Mean against the number of seeds}',
+              r'First the band from the first $N$ seeds as $N$ grows: it narrows as $1/\sqrt{N}$ around a mean that settles. '
+              r'Then the final-checkpoint means of disjoint groups of $N$ seeds: each group is an independent estimate, '
+              r'their scatter shrinks with $N$, and they stay inside the all-seed mean $\pm\,\varepsilon(N)$.']
+    for c in curves:
+        latex += figure(graphs.plot_hoeffding_snapshots(c, delta), f'snapshots_{c.name}',
+                        f'{graphs.label(c.name)}: mean and {pct}% Hoeffding band from the first N seeds')
+        fig, ax = plt.subplots(figsize=(9, 4.8))
+        graphs.plot_group_means([c], ax, delta=delta)
+        latex += figure(fig, f'group_means_{c.name}', f'{graphs.label(c.name)}: final-checkpoint means of '
+                        'disjoint groups of N seeds')
+    counts = graphs.snapshot_counts(max(c.n_seeds for c in curves))
+    checkpoints = max(len(c.steps) for c in curves)
+    latex += [rf'\begin{{table}}[h]\centering\caption{{{tex_escape(TRACE_PROBLEM)}: {pct}\% intervals for the '
+              r'expected final gap from the first $N$ seeds, $[\bar g_N-\varepsilon,\ \bar g_N+\varepsilon]$ clipped to $[0,1]$; '
+              rf'$\varepsilon$ for the final checkpoint alone and for all {checkpoints} checkpoints at once}}',
+              r'\begin{tabular}{r r r '+'l '*len(curves)+'}',
+              r'$N$ & $\varepsilon$ final & $\varepsilon$ all & '+' & '.join(tex_escape(graphs.label(c.name)) for c in curves)+r' \\ \hline']
+    for n in counts:
+        eps = hoeffding_eps(n, delta)
+        cells = []
+        for c in curves:
+            mean = float(c.gaps[:n, -1].mean()) if n <= c.n_seeds else None
+            cells.append('' if mean is None else f'[{max(0., mean-eps):.4f}, {min(1., mean+eps):.4f}]')
+        latex += [f'{n:,} & $\\pm${eps:.4f} & $\\pm${hoeffding_eps(n, delta, checkpoints):.4f} & '+' & '.join(cells)+r' \\']
+    latex += [r'\end{tabular}\end{table}']
+    if len(curves) > 1:
+        fig, ax = plt.subplots(figsize=(9, 4.8))
+        graphs.plot_group_means(curves, ax, delta=delta)
+        latex += figure(fig, 'group_means_all', 'every algorithm\'s disjoint-group means on one axis')
+    latex += [r'\clearpage']
+    (out/'report.tex').write_text('\n'.join(latex))
+    return out/'report.tex'
+
+
 def comparison_report(roots, out, algorithms=None):
     """Rebuild LG, NN and combined views, then bind them into one final report."""
     out = Path(out)
@@ -628,6 +720,11 @@ def comparison_report(roots, out, algorithms=None):
                         for identity in info['problem_ids'])
         links.append(f'<li><a href="{html.escape(root.name)}/index.html">{html.escape(root.name)}</a></li>')
         sources.append(info)
+        if root.name == 'nlqr':
+            seeds = seed_report(root, out/'seeds', algorithms)
+            if seeds is not None:
+                sections.append(r'\input{'+seeds.resolve().as_posix()+'}')
+                links.append('<li><a href="seeds">many seeds on '+html.escape(TRACE_PROBLEM)+'</a></li>')
     (out/'benchmark.tex').write_text('\n'.join([
         r'\documentclass{article}\usepackage[margin=1in]{geometry}\usepackage{graphicx}\usepackage{amsmath}\usepackage{amssymb}\usepackage{xcolor}',
         r'\usepackage[colorlinks=true]{hyperref}\usepackage{bookmark}\begin{document}',

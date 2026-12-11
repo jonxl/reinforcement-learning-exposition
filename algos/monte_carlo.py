@@ -25,11 +25,11 @@ from utils import envs, progress, telemetry
 from utils.seeds import RewardWindow, reward_metric, rng_for
 
 NAME = "monte_carlo"
-PATH_STEPS = 40  # same length as the exact optimal trajectory in the problem figure
 
 
 @dataclass
 class Config:
+    trace_paths: bool = False  # runner-set (--traces): keep the greedy evaluation path from x0 at each checkpoint
     n_bins: int = 41  # per state coordinate; odd, so one bin is centred on zero
     state_limit: float = 2.0  # grid covers [-limit, limit]; states beyond fall in the edge bins
     bin_concentration: float = 3.0  # sinh spacing: larger -> finer near zero
@@ -103,7 +103,7 @@ def train(problem: envs.Problem, seeds: np.ndarray, cfg: Config) -> dict:
     n_episodes = max(1, cfg.total_steps // T)
     checkpoint_eps = np.unique(np.linspace(0, n_episodes, cfg.n_checkpoints + 1).astype(int))
     rewards = RewardWindow(M)
-    out = {k: [] for k in ("training_stage_reward", "training_reward_count", "steps", "gaps", "gains", "unstable", "visited_frac", "final_abs_state", "diverged", "paths")}
+    out = {k: [] for k in ("training_stage_reward", "training_reward_count", "steps", "gaps", "gains", "unstable", "visited_frac", "final_abs_state", "diverged")}
 
     @telemetry.checkpoint(lambda episode: episode*T)
     def score(episode: int) -> None:
@@ -118,13 +118,6 @@ def train(problem: envs.Problem, seeds: np.ndarray, cfg: Config) -> dict:
         for key in ("gaps", "gains", "unstable", "final_abs_state", "diverged"):
             out[key].append(s[key])
         out["visited_frac"].append((table.N.sum(axis=2) > 0).mean(axis=1))
-        # closed-loop path of the greedy policy from x0, for plotting over the value contours
-        x = np.repeat(np.asarray(problem.x0, dtype=float)[None], M, axis=0)
-        path = [x]
-        for _ in range(PATH_STEPS):
-            x = problem.dynamics(x, greedy_policy(x))
-            path.append(x)
-        out["paths"].append(np.stack(path, axis=1))  # (M, PATH_STEPS + 1, n_state)
 
     progress.update(seeds, 0, n_episodes * T, f'episode 0/{n_episodes}', 'initial evaluation')
     score(0)

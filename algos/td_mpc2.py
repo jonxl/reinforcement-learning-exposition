@@ -166,6 +166,7 @@ class EpisodeReplay:
 
 @dataclass
 class NNConfig:
+    trace_paths: bool = False  # runner-set (--traces): keep the greedy evaluation path from x0 at each checkpoint
     device: str = "cpu"
     precision: str = "auto"  # network dtype: auto = float32 on CUDA, float64 on CPU
     hidden_size: int = 512  # Appendix H, default 5M single-task model.

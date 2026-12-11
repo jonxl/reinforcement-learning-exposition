@@ -9,6 +9,7 @@ import numpy as np
 import torch
 
 SUCCESS_THRESHOLDS = (0.01, 0.05, 0.10)
+PATH_STEPS = 40  # traced paths keep x0..x40, the length of the exact optimal path in the problem figure
 _current = ContextVar('benchmark_telemetry', default=None)
 # Process-wide, never reset: seed-steps trained so far. The worker heartbeat thread
 # publishes it, so the scheduler can measure total throughput on a device.
@@ -37,7 +38,7 @@ def probing(settle, window, min_calls=8):
 
 
 class Measurements:
-    def __init__(self, seeds, problem, device='cpu'):
+    def __init__(self, seeds, problem, device='cpu', paths=False):
         self.count = len(seeds)
         self.device = device
         self.started = time.perf_counter()
@@ -51,6 +52,7 @@ class Measurements:
         self.states = np.full((self.count,self.horizon,problem.n_state),np.nan)
         self.controls = np.full((self.count,self.horizon,problem.n_control),np.nan)
         self.trajectory_checkpoint = np.full(self.count,-1,dtype=np.int64)
+        self.paths = paths  # keep every checkpoint's greedy path (--traces), not only the latest
 
     def synchronize(self):
         if str(self.device).startswith('cuda'):
@@ -74,12 +76,15 @@ class Measurements:
             failure_step='first detected training failure; -1 means none observed; PPO detects at rollout boundaries',
             trajectory='first 64 pre-action states/actions of the latest observed checkpoint; first fixed planner stream',
             evaluation_cost='raw evaluated cost, averaged across fixed planner streams; missing evaluations are NaN')
+        if self.paths:
+            output['measurement_protocol']['paths'] = ('states x0..x40 of the greedy evaluation rollout '
+                'at every checkpoint (--traces); first planner stream; NaN where a checkpoint observed no rollout')
         return output
 
 
 @contextmanager
-def collect(seeds, problem, device='cpu'):
-    measurements = Measurements(seeds,problem,device)
+def collect(seeds, problem, device='cpu', paths=False):
+    measurements = Measurements(seeds,problem,device,paths)
     token = _current.set(measurements)
     try:
         yield measurements
@@ -106,6 +111,8 @@ def checkpoint(step_of=lambda step: step):
                 costs = np.zeros(audit.count)
                 counts = np.zeros(audit.count,dtype=int)
                 diverged = np.zeros(audit.count,dtype=bool)
+                path = (np.full((audit.count,PATH_STEPS+1,audit.states.shape[2]),np.nan,dtype=np.float32)
+                        if audit.paths else None)
                 for ids,cost,failed,states,actions in audit.observations:
                     first = counts[ids] == 0
                     costs[ids] += cost
@@ -119,6 +126,9 @@ def checkpoint(step_of=lambda step: step):
                         audit.states[chosen,:length] = states[first,:length]
                         audit.controls[chosen,:length] = actions[first,:length]
                         audit.trajectory_checkpoint[chosen] = step_of(step)
+                        if path is not None:
+                            length = min(PATH_STEPS+1,states.shape[1])
+                            path[chosen,:length] = states[first,:length]
                 costs = np.divide(costs,counts,out=np.full(audit.count,np.nan),where=counts>0)
                 audit.rows.append(dict(step=step_of(step),
                     checkpoint_clock_seconds=np.full(audit.count,now),
@@ -129,7 +139,8 @@ def checkpoint(step_of=lambda step: step):
                     measured_evaluation_diverged=diverged,
                     training_failed=audit.first_failure>=0,
                     scheduled_interactions=np.full(audit.count,step_of(step),dtype=np.int64),
-                    active_interactions=audit.active_steps.copy()))
+                    active_interactions=audit.active_steps.copy(),
+                    **({} if path is None else {'paths': path})))
                 return value
             finally:
                 audit.observations = None

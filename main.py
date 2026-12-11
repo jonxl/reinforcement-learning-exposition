@@ -229,7 +229,8 @@ def cmd_comparison(args):
     comparison(args.root, resume=args.command == 'resume', device=args.device,
                seed_batch_size=args.seed_batch_size, workers_per_gpu=args.workers_per_gpu,
                cpu_workers=args.cpu_workers, algorithms=args.algos, groups=args.groups,
-               saved_config=args.saved_config, seeds=args.seeds, steps=args.steps, max_seeds=args.max_seeds)
+               saved_config=args.saved_config, seeds=args.seeds, steps=args.steps, max_seeds=args.max_seeds,
+               traces=args.traces)
 
 
 def cmd_inspect(args):
@@ -294,6 +295,9 @@ def build_parser() -> argparse.ArgumentParser:
                        help='run only these algorithms; resume preserves saved data for other algorithms')
         p.add_argument('--groups', nargs='+', choices=['lqr', 'nlqr'],
                        help='select problem groups; nlqr queues all ten nonlinear problems')
+        p.add_argument('--traces', action='store_true',
+                       help='also record each algorithm\'s greedy path from x0 at every checkpoint on nlqr_00 '
+                            'and add a traces section to the report (resume keeps the saved choice)')
         p.add_argument('--saved-config', action='store_true',
                        help='resume PPO-NN using the consistent configuration stored in its completed batches')
         p.set_defaults(func=cmd_comparison, workers_per_gpu=10, seed_batch_size='auto')

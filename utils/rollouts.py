@@ -187,7 +187,8 @@ def _run_chunk(algo_name: str, problem_name: str, gamma: float, problem_params: 
     algo = get_algo(algo_name)
     algo.validate_problem(problem_name)
     problem = envs.make_problem(problem_name,gamma,**problem_params)
-    with telemetry.collect(chunk,problem,getattr(cfg,'device','cpu')) as audit:
+    with telemetry.collect(chunk,problem,getattr(cfg,'device','cpu'),
+                           paths=getattr(cfg,'trace_paths',False)) as audit:
         result = algo.train(problem,chunk,cfg)
         result.update(audit.export(result))
         result.setdefault("precision", "float64")
@@ -207,7 +208,8 @@ def _run_mixed_chunk(algo_name: str, pieces: list, cfg) -> dict:
     seeds = np.concatenate([np.asarray(chunk) for *_, chunk in pieces])
     owner = np.repeat(np.arange(len(pieces)), [len(chunk) for *_, chunk in pieces])
     problem = problems[0] if len(pieces) == 1 else envs.MixedProblem(problems, owner)
-    with telemetry.collect(seeds,problem,getattr(cfg,'device','cpu')) as audit:
+    with telemetry.collect(seeds,problem,getattr(cfg,'device','cpu'),
+                           paths=getattr(cfg,'trace_paths',False)) as audit:
         result = algo.train(problem,seeds,cfg)
         result.update(audit.export(result))
         result.setdefault("precision", "float64")
@@ -371,6 +373,7 @@ def run(
                 raise ValueError(f'Resume mismatch: {key}')
         normalized = lambda value: json.loads(json.dumps({k:v for k,v in value.items() if k != 'device'}))
         saved_config = dict(metadata['config'])
+        saved_config.setdefault('trace_paths', False)  # Runs saved before --traces existed.
         if algo_name == 'ppo-nn' and cfg.implementation_version in (None, 'paper-v1'):
             saved_config.setdefault('implementation_version', None)  # Explicit legacy continuation only.
             saved_config.setdefault('episode_length', None)
@@ -423,6 +426,7 @@ def run(
     def record(index, result, metadata):
         if resume:
             result['config'] = json.loads(json.dumps(result['config']))
+            result['config'].setdefault('trace_paths', False)
             if algo_name == 'td3-nn':
                 result['config'].setdefault('precision','float64')
             backend = result.pop('torch_adam_backend', metadata.get('torch_adam_backend', 'legacy_unrecorded'))

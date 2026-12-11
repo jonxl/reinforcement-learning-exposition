@@ -32,6 +32,7 @@ LOG_2PI = np.log(2.0 * np.pi)
 
 @dataclass
 class PPOConfig:
+    trace_paths: bool = False  # runner-set (--traces): keep the greedy evaluation path from x0 at each checkpoint
     epochs: int = 10  # E
     lr: float = 3e-4
     gae_lambda: float = 0.95

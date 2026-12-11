@@ -20,6 +20,7 @@ from utils.seeds import RewardWindow
 
 @dataclass
 class LGConfig:
+    trace_paths: bool = False  # runner-set (--traces): keep the greedy evaluation path from x0 at each checkpoint
     batch_size: int = 64
     lr: float = 3e-4
     tau: float = .01
@@ -201,6 +202,7 @@ class NNConfig:
     entropy -action_dim follow common SAC settings. Warmup/reset length,
     initialization and initial temperature are explicit project choices.
     """
+    trace_paths: bool = False  # runner-set (--traces): keep the greedy evaluation path from x0 at each checkpoint
     device: str = 'cpu'
     precision: str = 'auto'  # as td3-nn: float32 on CUDA, float64 on CPU
     hidden_sizes: tuple[int, ...] = (256, 256)

@@ -99,6 +99,7 @@ result and must be reported with it. Any stabilized variant is a separately name
 
 @dataclass
 class LGConfig:
+    trace_paths: bool = False  # runner-set (--traces): keep the greedy evaluation path from x0 at each checkpoint
     batch_size: int = 64  # [shared] TD-MPC2-LG replay batch (paper 100, code 256)
     lr: float = 3e-4  # [shared] Adam step, actor and critics (code 3e-4, paper 1e-3)
     tau: float = 0.01  # [shared] TD-MPC2-LG Polyak rate (paper and code 0.005)
@@ -474,6 +475,7 @@ DTYPE = networks.DTYPE
 
 @dataclass
 class NNConfig:
+    trace_paths: bool = False  # runner-set (--traces): keep the greedy evaluation path from x0 at each checkpoint
     implementation_version: str = "paper-v2"
     device: str = "cpu"
     precision: str = "auto"  # float32 on CUDA (float64 is ~1/32 speed there), float64 on CPU; as ppo-nn

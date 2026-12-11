@@ -82,6 +82,7 @@ class NNConfig:
     """[paper] = Lillicrap et al. (2015), Section 7 and Algorithm 1; [shared] = the other benchmark
     variants' value; [ours] = a choice where the paper is silent (see the module docstring)."""
 
+    trace_paths: bool = False  # runner-set (--traces): keep the greedy evaluation path from x0 at each checkpoint
     implementation_version: str = "paper-v1"
     device: str = "cpu"
     precision: str = "auto"  # as td3-nn: float32 on CUDA, float64 on CPU
@@ -494,6 +495,7 @@ class LGConfig:
     """[paper] = Lillicrap et al. (2015) where the setting applies to a linear actor and quadratic
     critic; [shared] = the other benchmark variants' value; [ours] = a choice where the paper is silent."""
 
+    trace_paths: bool = False  # runner-set (--traces): keep the greedy evaluation path from x0 at each checkpoint
     implementation_version: str = "structured-ddpg-v1"
     actor_lr: float = 1e-4  # [paper]
     critic_lr: float = 1e-3  # [paper]
