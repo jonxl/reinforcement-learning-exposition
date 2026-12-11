@@ -4,6 +4,8 @@ import json
 
 import pytest
 
+from algos.families import get_algorithm
+
 from main import build_parser
 from utils import benchmarks, continuation, scheduling
 
@@ -145,7 +147,7 @@ def test_resume_ppo_only_preserves_full_manifests(tmp_path, monkeypatch):
     assert all(p.read_bytes() == contents for p, contents in saved.items())
 
 
-def test_compare_all_runs_one_algorithm_at_a_time(tmp_path, monkeypatch):
+def test_compare_all_runs_one_gpu_algorithm_at_a_time(tmp_path, monkeypatch):
     calls = []
     monkeypatch.setattr(scheduling, 'run_comparison_jobs', lambda jobs, *args: calls.append(jobs))
     monkeypatch.setattr(benchmarks, 'comparison_report', lambda *args, **kwargs: None)
@@ -155,7 +157,12 @@ def test_compare_all_runs_one_algorithm_at_a_time(tmp_path, monkeypatch):
     assert all(len(jobs) == 10 and all(j['n_seeds'] == 1000 for j in jobs) for jobs in calls)
     calls.clear()
     continuation.comparison(tmp_path/'all')
-    names = [jobs[0]['algo_name'] for jobs in calls]
+    stages = [{j['algo_name'] for j in jobs} for jobs in calls]
+    gpu = [{n for n in stage if 'cuda' in get_algorithm(n).devices} for stage in stages]
+    assert all(len(names) == 1 for names in gpu)  # GPU algorithms never share the GPU
+    cpu_only = stages[0] - gpu[0]  # CPU-only algorithms train alongside the first GPU algorithm
+    assert {'monte_carlo', 'sac-lg', 'ddpg-lg'} <= cpu_only and all(stage == names for stage, names in zip(stages[1:], gpu[1:]))
+    names = [n for stage in stages for n in stage]
     assert len(names) == len(set(names)) and {'sac-nn', 'ddpg-nn', 'sac-lg', 'ddpg-lg'} <= set(names)
 
 

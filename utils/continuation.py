@@ -163,10 +163,33 @@ def saved_ppo_config(root):
     return config
 
 
+def _grown(name, selected, suites, grow, max_seeds, workers_per_gpu, cpu_workers):
+    """One algorithm's jobs; with grow, its seeds per problem raised once to the GPU-filling count
+    (at most max_seeds), the same for every problem, recorded so resume keeps it."""
+    if not grow:
+        return selected
+    manifests = [path/'problems.json' for path in suites]
+    infos = [json.loads(path.read_text()) for path in manifests]
+    chosen = next((info['seeds_by_algorithm'][name] for info in infos
+                   if name in info.get('seeds_by_algorithm', {})), None)
+    if chosen is None:
+        chosen = scheduling.seeds_to_fill(selected, min(job['n_seeds'] for job in selected),
+                                          max_seeds, workers_per_gpu, cpu_workers)
+        for path, info in zip(manifests, infos):
+            if name in info['algorithms']:
+                info.setdefault('seeds_by_algorithm', {})[name] = chosen
+                rollouts.atomic_write(path, lambda stream, info=info: stream.write(
+                    json.dumps(info, indent=2).encode()))
+    for job in selected:
+        job['n_seeds'], job['one_batch'] = chosen, True
+    return selected
+
+
 def run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_workers,
                             algorithms=None, groups=None, saved_config=False, grow=False, max_seeds=None,
                             traces=False):
-    """Run the selected problems one algorithm at a time, preserving saved suite manifests.
+    """Run the selected problems one GPU algorithm at a time, preserving saved suite manifests;
+    CPU-only algorithms (Monte Carlo) train alongside the first GPU algorithm.
     grow: before an algorithm starts, raise its seeds per problem from the manifest's minimum to as
     many as fill the GPU (at most max_seeds), the same for every problem, and record the count.
     traces: every algorithm also keeps its greedy path at each checkpoint on benchmarks.TRACE_PROBLEM."""
@@ -191,27 +214,21 @@ def run_prepared_comparison(root, device, seed_batch_size, workers_per_gpu, cpu_
     order = list(dict.fromkeys(job['algo_name'] for job in jobs))
     print(f'Comparison queue: {problem_count} problems eligible; {batches}; '
           f'up to {workers_per_gpu} active batches per GPU and {cpu_workers} CPU batches; '
-          f'one algorithm at a time: {", ".join(order)}',flush=True)
-    # One algorithm owns the machine until every seed of every problem is saved, so its batches
-    # can grow to all of its seeds without sharing the GPU or host RAM; then the next one starts.
-    for index, name in enumerate(order, 1):
-        print(f'Algorithm {index}/{len(order)}: {name}',flush=True)
-        selected = [job for job in jobs if job['algo_name'] == name]
-        if grow:
-            manifests = [path/'problems.json' for path in suites]
-            infos = [json.loads(path.read_text()) for path in manifests]
-            chosen = next((info['seeds_by_algorithm'][name] for info in infos
-                           if name in info.get('seeds_by_algorithm', {})), None)
-            if chosen is None:  # Chosen once and recorded: resume keeps the same seeds.
-                chosen = scheduling.seeds_to_fill(selected, min(job['n_seeds'] for job in selected),
-                                                  max_seeds, workers_per_gpu, cpu_workers)
-                for path, info in zip(manifests, infos):
-                    if name in info['algorithms']:
-                        info.setdefault('seeds_by_algorithm', {})[name] = chosen
-                        rollouts.atomic_write(path, lambda stream, info=info: stream.write(
-                            json.dumps(info, indent=2).encode()))
-            for job in selected:
-                job['n_seeds'], job['one_batch'] = chosen, True
+          f'one GPU algorithm at a time, CPU-only ones alongside: {", ".join(order)}',flush=True)
+    # One GPU algorithm owns the GPU until every seed of every problem is saved, so its batches
+    # can grow to all of its seeds without sharing it; then the next one starts. CPU-only
+    # algorithms never touch the GPU, so they train alongside the first GPU algorithm instead
+    # of leaving it idle (with --cpu everything shares the CPU, so all go one at a time).
+    cpu_only = [name for name in order if device != 'cpu' and 'cuda' not in get_algorithm(name).devices]
+    gpu = [name for name in order if name not in cpu_only]
+    stages = [cpu_only + gpu[:1]] + [[name] for name in gpu[1:]]
+    stages = [stage for stage in stages if stage]
+    for index, stage in enumerate(stages, 1):
+        print(f'Stage {index}/{len(stages)}: {" + ".join(stage)}',flush=True)
+        selected = []
+        for name in stage:
+            selected += _grown(name, [job for job in jobs if job['algo_name'] == name], suites,
+                               grow, max_seeds, workers_per_gpu, cpu_workers)
         scheduling.run_comparison_jobs(selected,workers_per_gpu,cpu_workers)
     if algorithms is None and groups is None:
         benchmarks.comparison_report(suites,root/'report')
