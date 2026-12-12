@@ -325,35 +325,7 @@
   \bridge{nonlinear problems with known answers?}
 \end{frame}
 
-\begin{frame}{\textcolor{odRed}{Boo! Converse Optimality!}\hfill
-  \begin{tikzpicture}[baseline=0.1cm, scale=0.45]
-    \fill[odFg] (0,0) -- (0,0.9) arc (180:0:0.6) -- (1.2,0) -- (1.0,0.2)
-      -- (0.8,0) -- (0.6,0.2) -- (0.4,0) -- (0.2,0.2) -- cycle;
-    \fill[odBg] (0.38,1.05) circle (0.11) (0.82,1.05) circle (0.11);
-    \fill[odBg] (0.6,0.6) ellipse (0.12 and 0.17);
-  \end{tikzpicture}}
-  \framesubtitle{Ibrahim et al.\ (2026)}
-  \footnotesize
-  \[
-    P = \operatorname{diag}(\kn{p_1}, \kn{p_2}), \qquad Q = \kn{\beta} P, \qquad
-    \opt{V^\star(x)} = x^\top P x
-  \]
-  \begin{gather*}
-    g(x) = \kn{p} \cos(\kn{k}\, x_1), \qquad
-    \theta(x) = \kn{\theta_0} + \kn{\alpha} \tanh(\kn{\kappa}\, x_1 x_2), \\
-    D(x) = \kn{r} + \gamma \kn{p_2}\, g(x)^2, \qquad
-    M(x) = \operatorname{diag}\!\Bigl(\gamma \kn{p_1},\ \tfrac{\gamma \kn{p_2} \kn{r}}{D(x)}\Bigr), \\
-    f(x) = M(x)^{-1/2}\, \mathcal R\bigl(\theta(x)\bigr) \sqrt{1 - \kn{\beta}}\; P^{1/2} x, \\
-    x_{t+1} = f(x_t) + \begin{pmatrix} 0 \\ g(x_t) \end{pmatrix} \act{u_t}, \qquad
-    \cost{\ell(x, \act{u})} = \kn{\beta}\, x^\top P x + \kn{r}\, \act{u}^2, \\
-    f(x)^\top M(x) f(x) = (1 - \kn{\beta})\, V(x), \\
-    \cost{\ell(x, \act{u})} + \gamma\, V(x_{t+1}) - V(x)
-      = D(x) \bigl(\act{u} - \act{u^\star(x)}\bigr)^2 \ge 0, \\
-    \act{u^\star(x)} = -\frac{\gamma \kn{p_2}\, g(x) f_2(x)}{D(x)}
-    \quad\Rightarrow\quad \opt{V^\star(x)} = x^\top P x, \qquad
-    \opt{J^\star(x_0)} = \kn{p_1} + \kn{p_2}
-  \end{gather*}
-\end{frame}
+
 
 \begin{frame}{Reverse Engineering}
   \centering
@@ -388,6 +360,37 @@
   \bridge{the same move, for control problems}
 \end{frame}
 
+
+
+\begin{frame}{\textcolor{odRed}{Boo! Converse Optimality!}\hfill
+  \begin{tikzpicture}[baseline=0.1cm, scale=0.45]
+    \fill[odFg] (0,0) -- (0,0.9) arc (180:0:0.6) -- (1.2,0) -- (1.0,0.2)
+      -- (0.8,0) -- (0.6,0.2) -- (0.4,0) -- (0.2,0.2) -- cycle;
+    \fill[odBg] (0.38,1.05) circle (0.11) (0.82,1.05) circle (0.11);
+    \fill[odBg] (0.6,0.6) ellipse (0.12 and 0.17);
+  \end{tikzpicture}}
+  \framesubtitle{Ibrahim et al.\ (2026)}
+  \footnotesize
+  \[
+    P = \operatorname{diag}(\kn{p_1}, \kn{p_2}), \qquad Q = \kn{\beta} P, \qquad
+    \opt{V^\star(x)} = x^\top P x
+  \]
+  \begin{gather*}
+    g(x) = \kn{p} \cos(\kn{k}\, x_1), \qquad
+    \theta(x) = \kn{\theta_0} + \kn{\alpha} \tanh(\kn{\kappa}\, x_1 x_2), \\
+    D(x) = \kn{r} + \gamma \kn{p_2}\, g(x)^2, \qquad
+    M(x) = \operatorname{diag}\!\Bigl(\gamma \kn{p_1},\ \tfrac{\gamma \kn{p_2} \kn{r}}{D(x)}\Bigr), \\
+    f(x) = M(x)^{-1/2}\, \mathcal R\bigl(\theta(x)\bigr) \sqrt{1 - \kn{\beta}}\; P^{1/2} x, \\
+    x_{t+1} = f(x_t) + \begin{pmatrix} 0 \\ g(x_t) \end{pmatrix} \act{u_t}, \qquad
+    \cost{\ell(x, \act{u})} = \kn{\beta}\, x^\top P x + \kn{r}\, \act{u}^2, \\
+    f(x)^\top M(x) f(x) = (1 - \kn{\beta})\, V(x), \\
+    \cost{\ell(x, \act{u})} + \gamma\, V(x_{t+1}) - V(x)
+      = D(x) \bigl(\act{u} - \act{u^\star(x)}\bigr)^2 \ge 0, \\
+    \act{u^\star(x)} = -\frac{\gamma \kn{p_2}\, g(x) f_2(x)}{D(x)}
+    \quad\Rightarrow\quad \opt{V^\star(x)} = x^\top P x, \qquad
+    \opt{J^\star(x_0)} = \kn{p_1} + \kn{p_2}
+  \end{gather*}
+\end{frame}
 
 \begin{frame}{Reverse-Engineered Coefficients}
   \centering
@@ -483,9 +486,11 @@
       quad/.style={font=\tiny, odComment!70},
       ref/.style={circle, fill=odComment, inner sep=1.6pt},
       ours/.style={circle, fill=odCyan, inner sep=2.2pt},
+      ran/.style={circle, fill=odYellow, inner sep=2.6pt},
       model/.style={diamond, fill=odCyan, inner sep=2pt},
       rlbl/.style={font=\tiny, odComment},
-      olbl/.style={font=\scriptsize\bfseries, odCyan}]
+      olbl/.style={font=\scriptsize\bfseries, odCyan},
+      dlbl/.style={font=\scriptsize\bfseries, odYellow}]
     % Axes and their ends.
     \draw[odComment, thin] (-3.6,0) -- (3.6,0);
     \draw[odComment, thin] (0,-2.5) -- (0,2.5);
@@ -508,48 +513,60 @@
       \node[ref, label={[rlbl]right:SAC}]        at (1.3,-1.4) {};
     }
     % Ours, one at a time.
-    \uncover<3->{\node[ours, label={[olbl]right:Monte Carlo}] at (-1.9,0.9) {};}
-    \uncover<4->{\node[ours, label={[olbl]right:PPO}]         at (-1.4,-0.6) {};}
+    \uncover<3->{\alt<7>{\node[ran, label={[dlbl]right:Monte Carlo}] at (-1.9,0.9) {};}
+                        {\node[ours, label={[olbl]right:Monte Carlo}] at (-1.9,0.9) {};}}
+    \uncover<4->{\alt<7>{\node[ran, label={[dlbl]right:PPO}] at (-1.4,-0.6) {};}
+                        {\node[ours, label={[olbl]right:PPO}] at (-1.4,-0.6) {};}}
     \uncover<5->{\node[ours, label={[olbl]right:TD3}]         at (2.0,-0.45) {};}
     \uncover<6->{\node[model, label={[olbl]right:TD-MPC2}]    at (0.8,0.5) {};
       \node[font=\tiny, odComment] at (1.5,0.2) {model};}
   \end{tikzpicture}\\[0.4em]
-  {\small \learned{ours} \quad {\color{odComment} reference}}
-  \bridge{how many seeds is enough?}
+  \only<1-6>{{\small \learned{ours} \quad {\color{odComment} reference}}}%
+  \only<7>{{\small Ran: \textcolor{odYellow}{Monte Carlo} and \textcolor{odYellow}{PPO} only, no time yet for the rest}}
+  \bridge{\only<1-6>{how many seeds is enough?}\only<7>{the paths they learned}}
 \end{frame}
 
 % ===========================================================================
 \section{Numerical Experiments}
 
+\begin{frame}{The Optimal Path and the Learned Paths}
+  \centering
+  \includegraphics[width=\linewidth]{results/nlqr00_paths.png}\\[0.3em]
+  {\footnotesize\color{odComment} Problem nlqr\_00 from $x_0$ (square): \opt{exact optimal path} (dashed)
+  and the greedy paths after 100k interactions, 300 of 10,240 seeds each.}
+  \bridge{how many seeds is enough?}
+\end{frame}
+
 \begin{frame}{Flipping a Coin}
   \centering
-  \includegraphics[width=\linewidth]{results/seed_averaging.png}\\[0.4em]
-  \begin{itemize}
-    \item Flip a coin many times: the fraction of heads settles at its mean
-    \item Train an algorithm on many seeds: its average gap settles the same way
-    \item \textbf{Henderson et al.\ (2018)}: a few seeds can tell different stories,
-          so every run here uses 256
-  \end{itemize}
+  \includegraphics[width=\linewidth]{results/nlqr00_bands.png}\\[0.3em]
+  \[
+    \varepsilon(N) = \sqrt{\frac{\ln(2n/\delta)}{2N}}
+  \]
+  {\footnotesize\color{odComment} Mean gap of the first $N$ seeds; the true mean lies in the band
+  at all $n = 101$ checkpoints with 95\% probability. Henderson et al.\ (2018): a few seeds can tell
+  different stories.}
 \end{frame}
 
-\begin{frame}{Results: Bounded Scalar LQR}
+\begin{frame}{When Do the Seeds Agree?}
   \centering
-  \includegraphics[width=\linewidth]{results/lqr_gaps.png}\\[0.2em]
-  {\footnotesize\color{odComment} Mean gap and 25--75\% band; 256 seeds, 1M interactions each.
-  Draft: TD3-NN and TD-MPC2-NN still running.}
+  \includegraphics[width=0.9\linewidth]{results/nlqr00_intervals.png}\\[0.2em]
+  {\footnotesize\color{odComment} Final gap on nlqr\_00, 95\% Hoeffding interval from the first $N$ seeds.
+  Below 322 seeds we cannot tell Monte Carlo and PPO-NN apart.}
 \end{frame}
 
-\begin{frame}{Results: Learning Curves on One Nonlinear Problem}
+\begin{frame}{Toward a Limit}
   \centering
-  \includegraphics[width=\linewidth]{results/nlqr00_gaps.png}\\[0.2em]
-  {\footnotesize\color{odComment} Problem nlqr\_00: mean gap and 25--75\% band over 256 seeds.}
+  \includegraphics[width=0.9\linewidth]{results/nlqr00_deviation.png}\\[0.2em]
+  {\footnotesize\color{odComment} Each dot: one disjoint group of $N$ seeds. Its distance from the
+  10,240-seed mean shrinks like $1/\sqrt{N}$, always under the Hoeffding line.}
 \end{frame}
 
-\begin{frame}{Results: Ten Nonlinear Problems}
+\begin{frame}{Ten Nonlinear Problems}
   \centering
-  \includegraphics[width=\linewidth]{results/nlqr_final.png}\\[0.2em]
-  {\footnotesize\color{odComment} Final mean gap after 1M interactions.
-  Draft: PPO-NN has 64--256 seeds per problem so far; TD3-NN and TD-MPC2-NN still running.}
+  \includegraphics[width=\linewidth]{results/nlqr_final_10k.png}\\[0.2em]
+  {\footnotesize\color{odComment} Final gap after 100k interactions, 10,240 seeds per problem,
+  $\pm\varepsilon = 0.013$ (95\%).}
 \end{frame}
 
 % ===========================================================================
