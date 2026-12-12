@@ -430,12 +430,12 @@
   \begin{tikzpicture}[x=1cm, y=1cm]
     % Four problems per click, in a 2x2 grid.
     \foreach \i/\J/\x/\y/\s in
-        {00/3.725/0/0/1, 01/4.718/4.8/0/1, 02/3.372/0/-3.9/1, 03/4.657/4.8/-3.9/1,
-         04/4.118/0/0/2, 05/4.063/4.8/0/2, 06/3.154/0/-3.9/2, 07/3.669/4.8/-3.9/2,
+        {00/3.725/0/0/1, 01/4.718/4.8/0/1, 02/3.372/0/-3.5/1, 03/4.657/4.8/-3.5/1,
+         04/4.118/0/0/2, 05/4.063/4.8/0/2, 06/3.154/0/-3.5/2, 07/3.669/4.8/-3.5/2,
          08/4.115/0/0/3, 09/3.775/4.8/0/3} {
       \only<\s>{
         \node[inner sep=0] (p\i) at (\x, \y)
-          {\includegraphics[width=4.1cm]{results/nlqr_\i_policy.png}};
+          {\includegraphics[width=4.6cm]{results/nlqr_\i_policy.png}};
         \node[below, font=\scriptsize] at (p\i.south) {$\opt{J^\star} = \J$};
       }
     }
