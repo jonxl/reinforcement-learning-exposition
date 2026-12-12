@@ -1,147 +1,141 @@
 # reinforcement-learning-exposition
 
-SAC is available as `sac-lg` for LQR and `sac-nn` for LQR/NLQR comparisons.
-See [the structured adaptation](docs/sac-lqr.md) and
-[neural SAC setup and WSL commands](docs/sac-nn.md).
-DDPG (Lillicrap et al. 2015) is available as `ddpg-nn` (alias `ddpg`) for NLQR and
-`ddpg-lg` for LQR; see [DDPG](docs/ddpg.md). Select SAC and DDPG explicitly;
-existing comparison defaults are unchanged.
+Can we measure reinforcement learning with machine precision?
 
-Compare reinforcement-learning algorithms on control problems with known optimal
-costs. Run independent training seeds, measure how far each policy is from optimal,
-and generate graphs and draft numerical-experiment reports.
+We train algorithms on control problems whose **optimal cost is known exactly**, so every
+policy gets a grade: its **gap** to the optimum, $g = 1 - J^\star / J$ (0 is optimal).
+Run over many independent seeds, the average gap settles on an expected value, and
+**Hoeffding's inequality** tells us how close a finite number of seeds gets us to it.
+We use this to compare **PPO** with **Monte Carlo** control and to build toward a
+limiting argument: what the comparison looks like as the number of seeds grows.
 
-The project includes tabular Monte Carlo control, neural and linear-Gaussian PPO,
-neural and structured TD-MPC2, and linear and neural TD3 variants. Experiments
-cover linear-quadratic regulation (LQR) and nonlinear quadratic regulation (NLQR): nonlinear dynamics
-with quadratic costs, constructed so the optimal value and policy are known.
+The derivations are in [theoretical learning curves](notes/theoretical-learning-curves/main.pdf)
+([source](notes/theoretical-learning-curves/main.tex)). This page stays graphical.
 
-## Quick start
+All figures below come from one run: Monte Carlo and PPO-NN on ten generated nonlinear
+problems, **10,240 seeds** per algorithm and problem, 100,000 interactions per seed.
 
-From the repository root, with Python 3.12+ and [uv](https://docs.astral.sh/uv/):
+## 1. The optimal path and the learned paths
 
-```sh
-python scripts/run.py devices
+![Exact optimal path, then 300 Monte Carlo and 300 PPO-NN greedy paths on nlqr_00](docs/figures/nlqr00_paths.png)
 
-# One Monte Carlo training seed on scalar LQR, with figures.
-python scripts/run.py crude --algos monte_carlo --problem lqr \
-  --seeds 1 --workers 1 \
-  --set total_steps=10000 n_checkpoints=10
-```
+Problem `nlqr_00`, starting from the square. Left: the exact optimal path (purple, dashed)
+on the contours of the exact value function. Middle and right: the greedy paths of 300
+seeds after training. Monte Carlo's paths scatter around the origin; PPO-NN's lie almost
+on top of the optimum.
 
-The launcher checks for an NVIDIA (`nvidia-smi`) or AMD (`rocminfo`, `amd-smi`,
-`/dev/kfd`) driver and runs uv with the matching locked PyTorch build (`cu132`,
-`rocm` or `cpu`), so packages for absent hardware are never downloaded. Neural
-training automatically selects usable GPUs, with CPU fallback;
-pass `--cpu` to force CPU. AMD needs a supported GPU, OS and driver.
-See [hardware setup and batching](docs/usage.md#hardware-setup-and-seed-batching).
+## 2. The learning gap and its Hoeffding band
 
-The command prints its output directory under `results/crude_<timestamp>_lqr/`.
-Open `report/monte_carlo_runs.png` for the learning curve and `report/summary.md`
-for the results. This small example demonstrates the workflow; use multiple seeds
-and longer training to study performance.
+![Mean gap with a 95% Hoeffding band from the first 100, 1,000 and 10,240 seeds](docs/figures/nlqr00_bands.png)
 
-## Compare all algorithms on bounded LQR
+Mean gap over training, from the first $N$ seeds, with a 95% Hoeffding band that holds
+at every checkpoint at once. The band's half-width shrinks like $1/\sqrt{N}$:
+±0.204 at 100 seeds, ±0.064 at 1,000 and ±0.020 at 10,240.
 
-Run all seven algorithms on the same bounded scalar LQR problem:
+## 3. How many seeds before the comparison is certain?
 
-```sh
-python scripts/run.py matched-lq \
-  --algos monte_carlo ppo-nn ppo-lg td-mpc2-nn td-mpc2-lg td3-lg td3-nn \
-  --seeds 40 --steps 1000000 --checkpoints 20 \
-  --workers 4 --master-seed 0 \
-  --out results/all_algorithms
-```
+![Final-gap 95% interval against the number of seeds](docs/figures/nlqr00_intervals.png)
 
-This is a substantial experiment: 280 million training interactions, plus
-evaluation. For a smaller trial, use `--seeds 3 --steps 10000 --checkpoints 5`.
-Choose a fresh output directory for each experiment. TD3-NN uses 10,000 warm-up
-interactions, so the small trial exercises collection/evaluation but does not train
-its networks; use a larger budget to assess learning. TD-MPC2-NN uses the default
-5M architecture, so even small seed counts involve substantial computation.
+The final gap's 95% interval for each algorithm as seeds are added. Below **322 seeds** the
+intervals overlap, so the data cannot yet say which algorithm is better on this problem.
 
-Open `results/all_algorithms/benchmark_report/index.html` to browse the results.
-To rebuild the report and compile its LaTeX draft:
+## 4. Toward a limit
 
-```sh
-python scripts/run.py report results/all_algorithms
-bash scripts/build-latex.sh results/all_algorithms/benchmark_report/benchmark.tex
-```
+![Distance of disjoint-group means from the all-seed mean, log-log, under the Hoeffding line](docs/figures/nlqr00_deviation.png)
 
-Compilation requires `latexmk` and a LaTeX installation; the PDF appears beside
-`benchmark.tex`. See [running experiments](docs/usage.md) for the nonlinear suite
-and [creating reports](docs/reports.md) for the complete reporting workflow.
+Split the 10,240 seeds into disjoint groups of $N$. Each dot is one group's distance from
+the all-seed mean. The cloud falls with slope $-1/2$ on log-log axes and stays under the
+Hoeffding line $\varepsilon(N)$.
 
-Current neural runs use `paper-v2`: PPO separates rollout collection from episode
-resets; TD3 uses unscaled paper noise magnitudes; TD3 and TD-MPC2 use bounded
-controller actions. Start a fresh output directory after this protocol change.
-See [algorithm settings](docs/algos.md) for bounds and benchmark choices.
+## 5. Ten nonlinear problems
 
-## Run the nonlinear benchmark
+![Final mean gap on ten problems, Monte Carlo against PPO-NN](docs/figures/nlqr_final_10k.png)
 
-The NLQR suite tests learning beyond linear dynamics while retaining an exact
-optimal reference. This command runs ten generated nonlinear problems plus one
-scalar LQR reference, reporting each problem separately:
+Final gap after 100,000 interactions on every problem, ±ε = 0.013 (95%). Averaged over
+the ten problems: Monte Carlo 18.6%, PPO-NN 2.3%.
+
+## The problems
+
+- **LQR**: linear dynamics, quadratic cost; the Riccati equation gives the optimum.
+- **NLQR**: nonlinear dynamics with quadratic cost, built by converse optimality so the
+  optimal value and policy are known in closed form. See
+  [nonlinear problems](notes/nonlinear-problems/nonlinear-problems.tex).
+
+## Run it with uv
+
+Everything runs through [uv](https://docs.astral.sh/uv/) and Python 3.12+. PyTorch is a
+hardware extra, so pick one: `cu132` (NVIDIA), `rocm` (AMD) or `cpu`.
 
 ```sh
-python scripts/run.py suite \
-  --algos monte_carlo ppo-nn ppo-lg td-mpc2-nn \
-  --count 10 --seeds 40 --steps 102400 --checkpoints 20 \
-  --workers 4 --generator-seed 0 --master-seed 0 \
-  --out results/nonlinear_suite
+uv sync --extra cu132                    # or --extra rocm / --extra cpu
+uv run --extra cu132 main.py devices     # what PyTorch sees
 ```
 
-The original seven variants and `sac-nn` support these scalar-action suite problems, including
-the vector structured `td-mpc2-lg` implementation. See [algorithm settings](docs/algos.md)
-for network sizes, actor/critic counts, and learning defaults. For a small trial, use
-`--count 1 --seeds 2 --steps 4096 --checkpoints 4` and a fresh output directory.
-The full command uses about 180 million training interactions, plus evaluation.
+A bare `uv run main.py` installs no PyTorch. TD-MPC2 also needs `--extra lq` (numba). The launcher `python scripts/run.py <command>`
+detects the GPU and calls `uv run` with the right extra for you; override it with
+`--torch-backend cpu|cu132|rocm`. Neural training uses every usable GPU and falls back to
+the CPU; add `--cpu` to force it. See
+[hardware setup and batching](docs/usage.md#hardware-setup-and-seed-batching).
 
-Open `results/nonlinear_suite/benchmark_report/index.html` for the results.
-The same directory contains `benchmark.tex`, ready to compile with the build
-command above. See the [experiment guide](docs/usage.md#generated-nonlinear-suite)
-for problem generation and seed controls.
-
-## What the graphs show
-
-Lower gap means closer to optimal. Each faint line is one training seed; the thick
-line is the mean across seeds. The dotted lines show the smallest and largest gaps.
-
-![Monte Carlo learning curves: individual seeds and their mean](notes/numerical-experiments/first-ppo-lqr-baseline/figures/monte_carlo_runs.png)
-
-Monte Carlo control: in this initial experiment, the mean remains far from optimal.
-
-![Linear-Gaussian PPO learning curves: individual seeds and their mean](notes/numerical-experiments/first-ppo-lqr-baseline/figures/ppo_runs.png)
-
-Linear-Gaussian PPO: individual runs vary, while the mean reaches a much smaller gap.
-
-These are historical illustrations from the [first LQR experiment](notes/numerical-experiments/first-ppo-lqr-baseline/first-ppo-lqr-baseline-test.pdf):
-40 seeds per algorithm, one million training steps per seed, discount 0.99, and
-unbounded scalar LQR. The PPO figure uses the original linear-Gaussian implementation.
-They are separate from the bounded eleven-algorithm experiment above.
-
-## Fixed comparison and resume
+**Reproduce the figures above** (Monte Carlo + PPO-NN, ten NLQR problems, recorded paths):
 
 ```sh
-python scripts/run.py compare-all results/full_comparison
-python scripts/run.py inspect results/full_comparison
-python scripts/run.py resume results/full_comparison
+uv run --extra cu132 main.py compare-all results/mc_ppo_100k_10240 \
+  --groups nlqr --algos monte_carlo ppo-nn \
+  --seeds 10240 --max-seeds 10240 --steps 100000 --traces
+
+uv run --extra cu132 main.py inspect results/mc_ppo_100k_10240   # progress, no training
+uv run --extra cu132 main.py resume  results/mc_ppo_100k_10240   # finish after a stop
+uv run --extra cpu   main.py report  results/mc_ppo_100k_10240 --out results/mc_ppo_100k_10240/report/focus
+bash scripts/build-latex.sh results/mc_ppo_100k_10240/report/focus/benchmark.tex
 ```
 
-This fixes 256 seeds (`--seeds`) and one million interactions (`--steps`) per
-algorithm/problem: all eleven algorithms on bounded LQR, and Monte Carlo plus the
-five neural algorithms on ten NLQR problems. Algorithms run one at a time; each
-one's batches span all problems and are sized by throughput and memory.
-Resume reuses completed compatible seed batches; interrupted batches restart.
-See [saved results and reruns](docs/usage.md#saved-results-and-reruns).
-Use `compare-all --groups nlqr --algos td3-nn` (or `td-mpc2-nn`) for a fresh
-single-algorithm shared queue across all ten nonlinear problems, and
-`resume ROOT --algos ppo-nn` to finish only PPO. See that guide for full commands.
+`resume` reuses every completed seed batch; an interrupted batch starts again. Reports
+need `latexmk` and a LaTeX installation to compile.
+
+**A quick trial** (one Monte Carlo seed on scalar LQR, with every figure):
+
+```sh
+uv run --extra cpu main.py crude --algos monte_carlo --problem lqr \
+  --seeds 1 --workers 1 --set total_steps=10000 n_checkpoints=10
+```
+
+**The slides** (Beamer PDF and a PowerPoint with one image per slide):
+
+```sh
+uv run --extra slides main.py presentation presentation/final-presentation.tex
+```
+
+### Other experiments
+
+- `compare-all ROOT` with no `--groups`/`--algos`: the fixed comparison, 256 seeds and
+  one million interactions per algorithm and problem, every algorithm on bounded LQR and
+  Monte Carlo plus the neural algorithms on the ten NLQR problems.
+- `matched-lq`: every algorithm on one bounded scalar LQR problem.
+- `suite`: generated NLQR problems plus a scalar LQR reference.
+
+Commands, budgets and saved data are in [running experiments](docs/usage.md); see also
+[the nonlinear suite](docs/usage.md#generated-nonlinear-suite) and
+[saved results and reruns](docs/usage.md#saved-results-and-reruns).
+
+## Next algorithms
+
+The numerical experiments so far use Monte Carlo and PPO-NN only. These are implemented
+and set aside for the next round:
+
+| Family | Variants | Notes |
+|---|---|---|
+| PPO | `ppo-lg` | linear-Gaussian policy |
+| TD3 | `td3-lg`, `td3-nn` | |
+| SAC | `sac-lg`, `sac-nn` | [structured](docs/sac-lqr.md), [neural](docs/sac-nn.md) |
+| DDPG | `ddpg-lg`, `ddpg-nn` | [DDPG](docs/ddpg.md) |
+| TD-MPC2 | `td-mpc2-lg`, `td-mpc2-nn` | model-based |
+
+Network sizes, defaults and paper references: [algorithm settings](docs/algos.md).
 
 ## Guides
 
-- [Algorithm settings](docs/algos.md): current architectures, actor/critic counts, complete defaults, profiles and paper references.
-
-- [Running experiments](docs/usage.md): algorithms, problems, seeds, budgets, CPU/GPU, and saved data.
-- [Reading the graphs](docs/reading-the-graphs.md): single runs, averages, uncertainty, and limiting arguments.
-- [Creating reports](docs/reports.md): figures, HTML, LaTeX drafts, and historical experiments.
+- [Algorithm settings](docs/algos.md): architectures, actor and critic counts, defaults, profiles and paper references.
+- [Running experiments](docs/usage.md): algorithms, problems, seeds, budgets, CPU and GPU, and saved data.
+- [Reading the graphs](docs/reading-the-graphs.md): single runs, averages, uncertainty and limiting arguments.
+- [Creating reports](docs/reports.md): figures, HTML, LaTeX drafts, presentation slides and historical experiments.
