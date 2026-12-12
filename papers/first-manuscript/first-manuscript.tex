@@ -1,0 +1,203 @@
+\documentclass[10pt,twocolumn]{article}
+
+\usepackage[margin=0.75in, columnsep=0.25in]{geometry}
+\usepackage{amsmath, amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage[numbers, sort&compress]{natbib}
+\usepackage[colorlinks=true, linkcolor=blue, urlcolor=blue, citecolor=blue]{hyperref}
+
+\graphicspath{{../../utils/assets/results/}}
+
+\title{Measuring Reinforcement Learning Against Known Optima:\\
+  A Learning Gap and How Many Seeds It Takes}
+\author{Jon Legasa}
+\date{}
+
+\begin{document}
+
+\twocolumn[{%
+  \maketitle
+  \begin{abstract}
+    Reinforcement learning algorithms are usually compared against one another rather than against
+    an exact baseline, and the comparison can change with the reward, the dynamics, or the random
+    seed. We instead measure algorithms against problems whose optimal cost $J^*$ is known. Using
+    converse optimality, we generate nonlinear control problems with a closed-form optimum and score
+    each trained policy by its learning gap $g = (J - J^*)/J$, which lies in $[0, 1]$. We treat
+    every training seed as a random draw that produces a new learned policy, so the mean gap over
+    seeds is a sample mean of a bounded random variable and converges to an expected value as the
+    number of seeds grows. Hoeffding's inequality then gives a confidence band around the mean
+    learning curve whose width depends only on the number of seeds. On ten generated nonlinear
+    problems with 10{,}240 seeds per algorithm, the band tells us how many seeds are needed before
+    two algorithms can be told apart.
+  \end{abstract}
+  \vspace{1em}
+}]
+
+%----------------------------------------------------------------------------------------------------
+\section{Introduction}
+\label{sec:intro}
+
+We came together to explore how well reinforcement learning (RL) can model decisions in
+environments with constraints and dynamics. This interest led us to a more basic question: how do
+we measure the performance of an RL algorithm at all?
+
+It became clear that there are many ways to adjust the rewards, change the dynamics, or otherwise
+alter a setup until it produces something one can work with. As a result, it is common to compare
+algorithms against each other rather than against an exact baseline, and on nonlinear problems an
+exact baseline is usually not available. Henderson et al.~\cite{henderson2018} showed how much
+reported results depend on seeds, hyperparameters and implementation details.
+
+The work of Ibrahim et al.~\cite{ibrahim2026} gave us a way to measure RL against an exact answer.
+Their tool is \emph{converse optimality}: instead of solving the Bellman equation for given
+dynamics, choose the optimal value function first and construct dynamics for which it is optimal.
+This generates nonlinear problems with known optimal policies on which RL algorithms can be tested.
+
+For a policy $\pi$ acting on a system $x_{t+1} = f(x_t) + G(x_t)\, u_t$ from a start state $x_0$,
+the cost is the discounted sum of stage costs, and $J^*$ is the smallest cost any policy can
+achieve:
+\begin{equation}
+  J(\pi) = \sum_{t=0}^{\infty} \gamma^t \big(x_t^\top Q x_t + u_t^\top R u_t\big), \qquad
+  J^* = \min_\pi J(\pi).
+  \label{eq:cost}
+\end{equation}
+For the problems of~\cite{ibrahim2026} the optimal value function is quadratic, $V^*(x) = x^\top P
+x$, so $J^* = x_0^\top P x_0$ is known exactly.
+
+Independently, we measured performance by a variant of percent change relative to $J^*$, which we
+call the \emph{learning gap}:
+\begin{equation}
+  g(\pi) = \frac{J(\pi) - J^*}{J(\pi)} = 1 - \frac{J^*}{J(\pi)} \in [0, 1].
+  \label{eq:gap}
+\end{equation}
+Ibrahim et al.\ define a normalized \emph{optimality gap} that divides the same excess by the
+optimum, $\big(V_r^\pi(s_0) - V_r^*(s_0)\big) / \big(|V_r^*(s_0)| + \epsilon\big)$, written with
+rewards $r = -c$~\cite[Eq.~9]{ibrahim2026}. Their gap is unbounded. Ours divides by the cost the
+algorithm actually pays, so it is bounded: $J \ge J^*$ gives $g \ge 0$, and a policy whose cost is
+infinite has $g = 1$. This boundedness is what the rest of the paper uses.
+
+Ibrahim et al.\ evaluate algorithms under common random numbers (CRN): all algorithms share the
+same initial-state schedules and noise streams. They report means with 95\% confidence intervals
+from a paired bootstrap over CRN trials~\cite{ibrahim2026}. We take a different but related view.
+Each seed fixes all the randomness of one training run, so we treat the seed as a random draw that
+produces a new learned policy, whose quality is captured by its learning gap. If we observed
+infinitely many training runs of the same algorithm on the same problem, the mean gap over seeds
+would converge to an expected value; this is the law of large numbers applied to the gap. Because
+the gap lies in $[0, 1]$, Hoeffding's inequality bounds how far the mean of $M$ seeds can be from
+that expected value:
+\begin{equation}
+  P\big(|\hat g(N) - \bar g(N)| \ge \varepsilon\big) \le 2 e^{-2 M \varepsilon^2},
+  \label{eq:hoeffding}
+\end{equation}
+where $N$ counts training interactions, $\hat g$ is the mean over the $M$ seeds run and $\bar g$ is
+the expected gap. This gives a band around the mean learning curve that holds at every point of
+training and narrows like $1/\sqrt{M}$ as the number of seeds grows. The band needs no assumption
+about the algorithm.
+
+Our contributions are:
+\begin{itemize}
+  \item a bounded learning gap~\eqref{eq:gap} for scoring RL policies against a known optimum;
+  \item a Hoeffding band on the mean learning curve over seeds, with the number of seeds needed for
+    a chosen tolerance and risk;
+  \item experiments with Monte Carlo control and PPO on ten converse-optimal nonlinear problems,
+    with 10{,}240 seeds per algorithm, showing how many seeds it takes to separate them.
+\end{itemize}
+
+%----------------------------------------------------------------------------------------------------
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Reproducibility and evaluation of deep RL.}
+Henderson et al.~\cite{henderson2018} showed that the conclusions of deep RL experiments change with
+random seeds, hyperparameters, reward scale and implementation details, and called for more trials
+and significance testing. Agarwal et al.~\cite{agarwal2021} showed that the few runs typical of deep
+RL make point estimates unreliable, and recommended interval estimates from a stratified bootstrap,
+the interquartile mean and performance profiles. Both compare algorithms with one another; neither
+has an optimum to measure against.
+
+\paragraph{The linear quadratic regulator as a baseline.}
+The linear quadratic regulator (LQR) has an exact optimum from the Riccati equation, which makes it
+a natural testbed. Recht~\cite{recht2019} proposed it as a baseline for continuous-control RL.
+Fazel et al.~\cite{fazel2018} proved global convergence of policy gradient on LQR, Mania et
+al.~\cite{mania2018} showed that simple random search is competitive on control benchmarks, and Tu
+and Recht~\cite{tu2019} compared model-based and model-free methods on LQR asymptotically. Agyei et
+al.~\cite{agyei2025} used a linear quadratic integral (LQI) controller as the baseline for deep RL on
+tracking problems. All of these are linear, or use a linear baseline.
+
+\paragraph{Known optima for nonlinear problems.}
+Ibrahim et al.~\cite{ibrahim2026} used converse optimality to generate nonlinear systems with known
+optimal policies and value functions. They evaluated PPO, A2C, SAC, TD3 and DDPG against these
+optima with a normalized optimality gap and discounted regret, under common random numbers and with
+paired bootstrap confidence intervals. We use their construction to generate our problems, and
+differ in the gap we use and in treating the number of seeds itself as the quantity to control.
+
+%----------------------------------------------------------------------------------------------------
+\section{Problem Setup}
+\label{sec:setup}
+
+To be written: the converse-optimal construction and the ten problems.
+
+\section{The Learning Gap over Many Seeds}
+\label{sec:seeds}
+
+To be written: the gap, its expected value over seeds, and the Hoeffding band.
+
+\section{Numerical Experiments}
+\label{sec:experiments}
+
+To be written: paths, bands, intervals, deviation and the ten-problem summary.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+To be written.
+
+%----------------------------------------------------------------------------------------------------
+\begin{thebibliography}{9}
+\small
+
+\bibitem{agarwal2021}
+R.~Agarwal, M.~Schwarzer, P.~S. Castro, A.~Courville, and M.~G. Bellemare.
+Deep reinforcement learning at the edge of the statistical precipice.
+In \emph{NeurIPS}, 2021.
+
+\bibitem{agyei2025}
+K.~Agyei, P.~Sarhadi, and D.~Polani.
+Deep reinforcement learning in applied control: Challenges, analysis, and insights.
+arXiv:2507.08196, 2025.
+
+\bibitem{fazel2018}
+M.~Fazel, R.~Ge, S.~M. Kakade, and M.~Mesbahi.
+Global convergence of policy gradient methods for the linear quadratic regulator.
+In \emph{ICML}, 2018.
+
+\bibitem{henderson2018}
+P.~Henderson, R.~Islam, P.~Bachman, J.~Pineau, D.~Precup, and D.~Meger.
+Deep reinforcement learning that matters.
+In \emph{AAAI}, 2018.
+
+\bibitem{ibrahim2026}
+S.~Ibrahim, G.~Ouerdane, H.~Salloum, H.~Ouerdane, S.~Streif, and P.~Osinenko.
+Benchmarking reinforcement learning via stochastic converse optimality: Generating systems with
+known optimal policies.
+arXiv:2603.17631, 2026.
+
+\bibitem{mania2018}
+H.~Mania, A.~Guy, and B.~Recht.
+Simple random search provides a competitive approach to reinforcement learning.
+arXiv:1803.07055, 2018.
+
+\bibitem{recht2019}
+B.~Recht.
+A tour of reinforcement learning: The view from continuous control.
+\emph{Annual Review of Control, Robotics, and Autonomous Systems}, 2019.
+
+\bibitem{tu2019}
+S.~Tu and B.~Recht.
+The gap between model-based and model-free methods on the linear quadratic regulator: An
+asymptotic viewpoint.
+arXiv:1812.03565, 2019.
+
+\end{thebibliography}
+
+\end{document}
